@@ -1,0 +1,51 @@
+services:
+  aurum-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - AURUM_DATA_DIR=/app/data
+      - AURUM_ENCRYPTION_KEY=${AURUM_ENCRYPTION_KEY:-}
+      - MT5_BRIDGE_URL=http://mt5-bridge:8000
+      - MT5_BRIDGE_SECRET=${MT5_BRIDGE_SECRET:-}
+      - EXNESS_SERVER=${EXNESS_SERVER:-}
+      - EXNESS_LOGIN=${EXNESS_LOGIN:-}
+      - EXNESS_PASSWORD=${EXNESS_PASSWORD:-}
+      - EXNESS_SYMBOL=${EXNESS_SYMBOL:-XAUUSDm}
+      - AUTOTRADER_ENABLED=${AUTOTRADER_ENABLED:-false}
+      - AUTOTRADER_MAX_LOTS=${AUTOTRADER_MAX_LOTS:-0.05}
+      - AUTOTRADER_MAX_OPEN=${AUTOTRADER_MAX_OPEN:-1}
+      - AUTOTRADER_MAX_DAILY_TRADES=${AUTOTRADER_MAX_DAILY_TRADES:-0}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - ALERT_TIMEFRAME=${ALERT_TIMEFRAME:-5m}
+      - ALERT_RR_MODE=${ALERT_RR_MODE:-high_winrate}
+    volumes:
+      - aurum_data:/app/data
+    depends_on:
+      - mt5-bridge
+    networks:
+      - aurum-internal
+
+  mt5-bridge:
+    build:
+      context: ./mt5-bridge
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - PORT=8000
+      - MT5_BRIDGE_SECRET=${MT5_BRIDGE_SECRET:-}
+    networks:
+      - aurum-internal
+
+volumes:
+  aurum_data:
+
+networks:
+  aurum-internal:
+    driver: bridge

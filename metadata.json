@@ -1,0 +1,6 @@
+{
+  "name": "Aurum Signals — Live XAU/USD Gold Signals",
+  "description": "Live zero-repaint XAU/USD Gold signal desk, 24/7 Telegram alerts, and direct Exness Auto-Trader with deep historical verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
