@@ -44,46 +44,56 @@ export const SmartTimeframeRadar: React.FC<SmartTimeframeRadarProps> = ({
       className="bg-[#11151D] border border-white/[0.1] rounded-lg overflow-hidden"
     >
       {/* Top Control Header */}
-      <div className="px-4 py-2.5 bg-[#0D1119] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
+      <div className="px-3 sm:px-4 py-2.5 bg-[#0D1119] border-b border-white/[0.08] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+        <div className="flex flex-wrap items-center justify-between lg:justify-start gap-2 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={() => onToggleAutoSwitch(!autoSwitchEnabled)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold border transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap active:scale-[0.98] ${
               autoSwitchEnabled
                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/20'
                 : 'bg-[#181E2B] text-slate-300 border-white/[0.12] hover:text-white'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5 text-[#E5B94E]" />
-            <span>{autoSwitchEnabled ? 'Smart Auto-Switch: ON' : 'Smart Auto-Switch: OFF'}</span>
+            <Sparkles className="w-3.5 h-3.5 text-[#E5B94E] shrink-0" />
+            <span>{autoSwitchEnabled ? 'Auto-Switch: ON' : 'Auto-Switch: OFF'}</span>
           </button>
 
-          <div className="flex items-center gap-2 text-xs min-w-0">
+          <button
+            type="button"
+            onClick={onRefreshScan}
+            disabled={isLoading}
+            className="sm:hidden inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-medium text-slate-200 bg-[#181E2B] active:bg-[#222B3D] border border-white/[0.1] rounded-md transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-[#E5B94E]' : ''}`} />
+            <span>{isLoading ? 'Scanning' : 'Scan'}</span>
+          </button>
+
+          <div className="flex items-center gap-2 text-xs min-w-0 w-full sm:w-auto">
             {candidate ? (
               <span className="inline-flex items-center gap-1.5 text-emerald-300 font-semibold truncate">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">
-                  Auto-Switched to {candidate.timeframe.toUpperCase()} · LIVE {candidate.liveSignalDirection} ({candidate.liveConfidence}% Confidence)
+                  Auto-Switched to {candidate.timeframe.toUpperCase()} · LIVE {candidate.liveSignalDirection} ({candidate.liveConfidence}%)
                 </span>
               </span>
             ) : radar ? (
               <span className="text-slate-300 truncate">
-                <span className="text-[#E5B94E] font-semibold">Best Overall Money-Maker:</span>{' '}
+                <span className="text-[#E5B94E] font-semibold">Best Money-Maker:</span>{' '}
                 <span className="text-white font-semibold">{radar.bestMoneyTimeframe.toUpperCase()}</span>{' '}
                 <span className="text-slate-400">· {radar.bestMoneyEngineName}</span>
               </span>
             ) : (
-              <span className="text-slate-400">Scanning all 7 XAU/USD timeframes for top money-makers...</span>
+              <span className="text-slate-400">Scanning all 7 XAU/USD timeframes...</span>
             )}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
           <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-            <ShieldCheck className="w-3.5 h-3.5 text-[#E5B94E]" />
-            <span>Confidence Gate:</span>
-            <div className="inline-flex items-center bg-[#090C10] border border-white/[0.1] rounded p-0.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#E5B94E] shrink-0" />
+            <span className="hidden xs:inline sm:inline">Confidence:</span>
+            <div className="inline-flex items-center bg-[#090C10] border border-white/[0.1] rounded-md p-0.5">
               {CONFIDENCE_PRESETS.map((pct) => {
                 const active = minConfidence === pct;
                 return (
@@ -91,7 +101,7 @@ export const SmartTimeframeRadar: React.FC<SmartTimeframeRadarProps> = ({
                     key={pct}
                     type="button"
                     onClick={() => onChangeMinConfidence(pct)}
-                    className={`px-2 py-0.5 text-[11px] font-mono font-semibold rounded transition-colors ${
+                    className={`px-2.5 sm:px-2 py-1.5 sm:py-0.5 min-h-[34px] sm:min-h-0 text-[11px] font-mono font-semibold rounded transition-colors ${
                       active
                         ? 'bg-[#E5B94E] text-[#090C10]'
                         : 'text-slate-400 hover:text-white'
@@ -108,22 +118,24 @@ export const SmartTimeframeRadar: React.FC<SmartTimeframeRadarProps> = ({
             type="button"
             onClick={onRefreshScan}
             disabled={isLoading}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:text-white bg-[#181E2B] hover:bg-[#222B3D] border border-white/[0.1] rounded transition-colors disabled:opacity-50"
+            className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white bg-[#181E2B] hover:bg-[#222B3D] border border-white/[0.1] rounded transition-colors disabled:opacity-50"
           >
             <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin text-[#E5B94E]' : ''}`} />
             <span>{isLoading ? 'Scanning' : 'Scan All'}</span>
           </button>
+
+          <span className="sm:hidden text-[10px] text-slate-500 font-mono">Swipe TFs →</span>
         </div>
       </div>
 
-      {/* 7-Timeframe Live Money-Making Grid */}
-      <div className="p-3">
+      {/* 7-Timeframe Live Money-Making Strip (Swipeable Carousel on Mobile, Full Grid on Tablet/Desktop) */}
+      <div className="p-2.5 sm:p-3">
         {rankings.length === 0 ? (
-          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2">
+          <div className="flex sm:grid sm:grid-cols-4 xl:grid-cols-7 gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory">
             {['1M', '5M', '15M', '30M', '1H', '4H', '1D'].map((label) => (
               <div
                 key={label}
-                className="bg-[#0B0F17] border border-white/[0.06] rounded-md p-2.5 h-[88px] animate-pulse flex flex-col justify-between"
+                className="min-w-[158px] sm:min-w-0 shrink-0 snap-start bg-[#0B0F17] border border-white/[0.06] rounded-md p-2.5 h-[88px] animate-pulse flex flex-col justify-between"
               >
                 <div className="text-xs font-mono font-bold text-slate-500">{label}</div>
                 <div className="h-3 bg-white/[0.05] rounded w-3/4" />
@@ -132,7 +144,7 @@ export const SmartTimeframeRadar: React.FC<SmartTimeframeRadarProps> = ({
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2">
+          <div className="flex sm:grid sm:grid-cols-4 xl:grid-cols-7 gap-2 overflow-x-auto no-scrollbar snap-x snap-mandatory">
             {rankings.map((item, idx) => {
               const isSelected = item.timeframe === activeTimeframe;
               const isBest = idx === 0;
@@ -144,7 +156,7 @@ export const SmartTimeframeRadar: React.FC<SmartTimeframeRadarProps> = ({
                   key={item.timeframe}
                   type="button"
                   onClick={() => onSelectManualTimeframe(item.timeframe)}
-                  className={`text-left rounded-md p-2.5 border transition-colors flex flex-col justify-between gap-1.5 ${
+                  className={`min-w-[162px] sm:min-w-0 shrink-0 snap-start text-left rounded-md p-2.5 border transition-colors flex flex-col justify-between gap-1.5 active:scale-[0.98] ${
                     isLiveQualified
                       ? 'bg-emerald-500/[0.09] border-emerald-500/45 hover:border-emerald-400'
                       : isSelected

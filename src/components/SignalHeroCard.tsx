@@ -3,10 +3,12 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Check,
+  ChevronDown,
   Copy,
   Loader2,
   Send,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Target,
   TrendingUp,
@@ -99,6 +101,7 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
   const [copied, setCopied] = useState(false);
   const [isPushingTrade, setIsPushingTrade] = useState(false);
   const [pushNotice, setPushNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showMobileSettings, setShowMobileSettings] = useState(false);
 
   const signal = activeResult.latestDisplaySignal;
   const isLiveOpen = activeResult.activeSignal !== null;
@@ -172,7 +175,7 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
   return (
     <section className="bg-[#11151D] border border-white/[0.08] rounded-lg overflow-hidden">
       {/* Main Active / Latest Signal Action Row */}
-      <div className="p-4 lg:p-5 grid grid-cols-1 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1.6fr)_auto] gap-5 items-center">
+      <div className="p-3.5 sm:p-4 lg:p-5 grid grid-cols-1 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1.6fr)_auto] gap-4 lg:gap-5 items-center">
         {/* Column 1: Signal Direction & Status */}
         <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -260,56 +263,56 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
 
         {/* Column 2: Exact Entry, Take Profit, Stop Loss & Trade Size Readout */}
         {signal && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="bg-[#0B0E14] border border-white/[0.07] rounded-md px-3.5 py-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+            <div className="bg-[#0B0E14] border border-white/[0.07] rounded-md px-3 sm:px-3.5 py-2.5">
               <div className="text-[11px] text-slate-400">Entry Price</div>
-              <div className="font-mono tabular-nums text-lg font-bold text-white mt-0.5">
+              <div className="font-mono tabular-nums text-base sm:text-lg font-bold text-white mt-0.5">
                 ${signal.entryPrice.toFixed(2)}
               </div>
-              <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
+              <div className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5 truncate">
                 Spot {livePrice ? `$${livePrice.toFixed(2)}` : 'Live'}
               </div>
             </div>
 
-            <div className="bg-emerald-950/25 border border-emerald-500/25 rounded-md px-3.5 py-2.5">
+            <div className="bg-emerald-950/25 border border-emerald-500/25 rounded-md px-3 sm:px-3.5 py-2.5">
               <div className="flex items-center justify-between text-[11px] text-emerald-300">
                 <span>Take Profit (TP)</span>
-                <Target className="w-3 h-3" />
+                <Target className="w-3 h-3 shrink-0" />
               </div>
-              <div className="font-mono tabular-nums text-lg font-bold text-emerald-400 mt-0.5">
+              <div className="font-mono tabular-nums text-base sm:text-lg font-bold text-emerald-400 mt-0.5">
                 ${signal.tpPrice.toFixed(2)}
               </div>
-              <div className="text-[11px] font-mono tabular-nums text-emerald-300/80 mt-0.5">
+              <div className="text-[11px] font-mono tabular-nums text-emerald-300/80 mt-0.5 truncate">
                 Target +${potentialWinDollars.toFixed(2)}
               </div>
             </div>
 
-            <div className="bg-red-950/25 border border-red-500/25 rounded-md px-3.5 py-2.5">
+            <div className="bg-red-950/25 border border-red-500/25 rounded-md px-3 sm:px-3.5 py-2.5">
               <div className="flex items-center justify-between text-[11px] text-red-300">
                 <span>Stop Loss (SL)</span>
-                <ShieldCheck className="w-3 h-3" />
+                <ShieldCheck className="w-3 h-3 shrink-0" />
               </div>
-              <div className="font-mono tabular-nums text-lg font-bold text-red-400 mt-0.5">
+              <div className="font-mono tabular-nums text-base sm:text-lg font-bold text-red-400 mt-0.5">
                 ${signal.slPrice.toFixed(2)}
               </div>
-              <div className="text-[11px] font-mono tabular-nums text-red-300/80 mt-0.5">
+              <div className="text-[11px] font-mono tabular-nums text-red-300/80 mt-0.5 truncate">
                 Max Risk -${riskDollars.toFixed(2)}
               </div>
             </div>
 
-            <div className="bg-[#0B0E14] border border-white/[0.07] rounded-md px-3.5 py-2.5">
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                <span>
+            <div className="bg-[#0B0E14] border border-white/[0.07] rounded-md px-3 sm:px-3.5 py-2.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-400 gap-1">
+                <span className="truncate">
                   {settings.lotSizingMode === 'manual_lot'
-                    ? 'Manual Lot Size'
-                    : `Lot Size (${settings.riskPercent}% · Min 0.01)`}
+                    ? 'Manual Lots'
+                    : `Lots (${settings.riskPercent}% · Min 0.01)`}
                 </span>
-                <TrendingUp className="w-3 h-3 text-[#E5B94E]" />
+                <TrendingUp className="w-3 h-3 text-[#E5B94E] shrink-0" />
               </div>
-              <div className="font-mono tabular-nums text-lg font-bold text-[#F5D88B] mt-0.5">
+              <div className="font-mono tabular-nums text-base sm:text-lg font-bold text-[#F5D88B] mt-0.5">
                 {fmtLots(signal.standardLots)} Lots
               </div>
-              <div className="text-[11px] font-mono tabular-nums mt-0.5 flex items-center gap-1.5">
+              <div className="text-[11px] font-mono tabular-nums mt-0.5 flex items-center gap-1 truncate">
                 <span className="text-slate-400">{fmtOz(signal.positionSizeOz)} oz</span>
                 <span className="text-slate-600">·</span>
                 <span className="text-emerald-400 font-semibold">
@@ -320,19 +323,19 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
           </div>
         )}
 
-        {/* Column 3: Quick Signal Actions (One-Push Exness Trade + Copy + Show on Chart) */}
+        {/* Column 3: Quick Signal Actions (48px Thumb-Friendly Primary CTA on Mobile) */}
         {signal && (
           <div className="flex flex-col gap-2 shrink-0">
             <button
               type="button"
               onClick={handleOnePushTrade}
               disabled={isPushingTrade}
-              className="flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#090C10] bg-emerald-400 hover:bg-emerald-300 rounded-md transition-colors whitespace-nowrap disabled:opacity-60"
+              className="w-full flex items-center justify-center gap-2 px-4 py-3 sm:py-2 min-h-[48px] sm:min-h-0 text-sm sm:text-xs font-semibold text-[#090C10] bg-emerald-400 hover:bg-emerald-300 active:scale-[0.98] rounded-md transition-all whitespace-nowrap disabled:opacity-60"
             >
               {isPushingTrade ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin" />
               ) : (
-                <Send className="w-3.5 h-3.5" />
+                <Send className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               )}
               <span>
                 {isPushingTrade
@@ -343,11 +346,11 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
               </span>
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={handleCopySignal}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#0B0E14] bg-[#E5B94E] hover:bg-[#F0C968] rounded-md transition-colors whitespace-nowrap"
+                className="flex items-center justify-center gap-1.5 px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-xs font-semibold text-[#0B0E14] bg-[#E5B94E] hover:bg-[#F0C968] active:scale-[0.98] rounded-md transition-all whitespace-nowrap"
               >
                 {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Copied' : 'Copy TP / SL'}</span>
@@ -355,7 +358,7 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
               <button
                 type="button"
                 onClick={() => onJumpToSignal(signal)}
-                className="flex-1 px-3 py-2 text-xs font-medium text-slate-200 bg-[#181E2B] hover:bg-[#222B3D] border border-white/[0.08] rounded-md transition-colors whitespace-nowrap"
+                className="flex items-center justify-center px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-xs font-medium text-slate-200 bg-[#181E2B] hover:bg-[#222B3D] active:scale-[0.98] border border-white/[0.08] rounded-md transition-all whitespace-nowrap"
               >
                 Show on Chart
               </button>
@@ -383,53 +386,115 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
         </div>
       )}
 
-      {/* Inline Beginner-Friendly Controls Strip (ONLY Winning Strategies in Dropdown!) */}
-      <div className="px-4 lg:px-5 py-2.5 bg-[#0D1119] border-t border-white/[0.07] flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-slate-400">Starting Balance</span>
-          <div className="flex items-center bg-[#151A25] border border-white/[0.1] rounded px-2 py-1">
-            <span className="text-[#E5B94E] font-mono text-xs mr-1">$</span>
-            <input
-              type="number"
-              min={10}
-              max={1000000}
-              step={10}
-              value={settings.startingBalance}
-              onChange={(e) => {
-                const v = Math.max(10, Number(e.target.value) || 100);
-                onChangeSettings({ ...settings, startingBalance: v });
-              }}
-              aria-label="Starting Balance in US Dollars"
-              className="w-16 bg-transparent font-mono tabular-nums text-xs text-white focus:outline-none"
-            />
-          </div>
-          <div className="flex items-center gap-1">
-            {BALANCE_PRESETS.map((amt) => (
+      {/* Mobile Quick Bar: History Lookback + Collapsible Trade Settings Toggle */}
+      <div className="md:hidden px-3.5 py-2.5 bg-[#0D1119] border-t border-white/[0.07] space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-0.5 bg-[#151A25] p-0.5 rounded-md border border-white/[0.08] overflow-x-auto no-scrollbar">
+            {LOOKBACK_OPTIONS.map((opt) => (
               <button
-                key={amt}
+                key={opt.id}
                 type="button"
-                onClick={() => onChangeSettings({ ...settings, startingBalance: amt })}
-                className={`px-2 py-1 rounded font-mono tabular-nums text-[11px] transition-colors ${
-                  settings.startingBalance === amt
-                    ? 'bg-[#E5B94E] text-[#0B0E14] font-semibold'
-                    : 'text-slate-400 hover:text-white hover:bg-white/[0.06]'
+                onClick={() => onChangeLookback(opt.id)}
+                className={`px-2.5 py-1.5 min-h-[36px] rounded font-mono tabular-nums text-[11px] transition-colors whitespace-nowrap ${
+                  lookback === opt.id
+                    ? 'bg-[#E5B94E] text-[#090C10] font-semibold'
+                    : 'text-slate-400'
                 }`}
               >
-                {amt >= 1000 ? `$${amt / 1000}k` : `$${amt}`}
+                {opt.label}
               </button>
             ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowMobileSettings((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] rounded-md text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+              showMobileSettings
+                ? 'bg-[#E5B94E]/15 text-[#F5D88B] border-[#E5B94E]/40'
+                : 'bg-[#151A25] text-slate-200 border-white/[0.1]'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-[#E5B94E]" />
+            <span>
+              ${settings.startingBalance} ·{' '}
+              {settings.lotSizingMode === 'manual_lot'
+                ? `${(settings.manualLotSize ?? 0.05).toFixed(2)}L`
+                : `${settings.riskPercent}%`}
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform ${showMobileSettings ? 'rotate-180' : ''}`}
+            />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between font-mono tabular-nums text-[11px] text-slate-300">
+          <span>
+            {lookback === 'all' ? 'Overall Made:' : `${lookback.toUpperCase()} Made:`}{' '}
+            <strong className={metrics.netProfit >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+              {fmtMoney(metrics.netProfit)}
+            </strong>
+          </span>
+          <span className="text-slate-400">
+            {metrics.totalSignals} trades · <strong className="text-[#F5D88B]">{metrics.winRate.toFixed(1)}% WR</strong>
+          </span>
+        </div>
+      </div>
+
+      {/* Trade Controls Strip (Always visible on Desktop md:, Collapsible Drawer on Mobile) */}
+      <div
+        className={`${
+          showMobileSettings ? 'flex' : 'hidden md:flex'
+        } px-3.5 sm:px-4 lg:px-5 py-3 md:py-2.5 bg-[#0D1119] border-t border-white/[0.07] flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-3 md:gap-x-6 md:gap-y-2.5 text-xs`}
+      >
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+          <span className="text-slate-400 text-[11px] sm:text-xs">Starting Balance</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center bg-[#151A25] border border-white/[0.1] rounded-md px-2.5 py-1.5 sm:py-1 min-h-[42px] sm:min-h-0">
+              <span className="text-[#E5B94E] font-mono text-sm sm:text-xs mr-1">$</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                min={10}
+                max={1000000}
+                step={10}
+                value={settings.startingBalance}
+                onChange={(e) => {
+                  const v = Math.max(10, Number(e.target.value) || 100);
+                  onChangeSettings({ ...settings, startingBalance: v });
+                }}
+                aria-label="Starting Balance in US Dollars"
+                className="w-20 sm:w-16 bg-transparent font-mono tabular-nums text-base sm:text-xs text-white focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {BALANCE_PRESETS.map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => onChangeSettings({ ...settings, startingBalance: amt })}
+                  className={`px-2.5 sm:px-2 py-2 sm:py-1 min-h-[38px] sm:min-h-0 rounded font-mono tabular-nums text-xs sm:text-[11px] transition-colors whitespace-nowrap ${
+                    settings.startingBalance === amt
+                      ? 'bg-[#E5B94E] text-[#0B0E14] font-semibold'
+                      : 'text-slate-400 hover:text-white bg-[#151A25] sm:bg-transparent hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {amt >= 1000 ? `$${amt / 1000}k` : `$${amt}`}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
         {/* Position Sizing: Auto Risk % OR Manual Lot Size Simulator */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 bg-[#151A25] p-0.5 rounded border border-white/[0.08]">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+          <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 bg-[#151A25] p-0.5 rounded-md border border-white/[0.08]">
             <button
               type="button"
               onClick={() =>
                 onChangeSettings({ ...settings, lotSizingMode: 'auto_risk' })
               }
-              className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+              className={`px-3 sm:px-2 py-2 sm:py-0.5 min-h-[38px] sm:min-h-0 rounded text-xs sm:text-[11px] font-medium transition-colors whitespace-nowrap ${
                 settings.lotSizingMode !== 'manual_lot'
                   ? 'bg-[#E5B94E] text-[#0B0E14] font-semibold'
                   : 'text-slate-400 hover:text-white'
@@ -446,7 +511,7 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
                   manualLotSize: settings.manualLotSize ?? 0.05,
                 })
               }
-              className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+              className={`px-3 sm:px-2 py-2 sm:py-0.5 min-h-[38px] sm:min-h-0 rounded text-xs sm:text-[11px] font-medium transition-colors whitespace-nowrap ${
                 settings.lotSizingMode === 'manual_lot'
                   ? 'bg-emerald-400 text-[#090C10] font-semibold'
                   : 'text-slate-400 hover:text-white'
@@ -458,9 +523,10 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
 
           {settings.lotSizingMode === 'manual_lot' ? (
             <div className="flex flex-wrap items-center gap-1.5">
-              <div className="flex items-center bg-[#151A25] border border-emerald-500/35 rounded px-2 py-0.5">
+              <div className="flex items-center bg-[#151A25] border border-emerald-500/35 rounded-md px-2.5 py-1.5 sm:py-0.5 min-h-[42px] sm:min-h-0">
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0.01}
                   max={50}
                   step={0.01}
@@ -477,11 +543,11 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
                     });
                   }}
                   aria-label="Manual Lot Size (Min 0.01)"
-                  className="w-14 bg-transparent font-mono tabular-nums text-xs text-emerald-300 font-semibold focus:outline-none"
+                  className="w-16 sm:w-14 bg-transparent font-mono tabular-nums text-base sm:text-xs text-emerald-300 font-semibold focus:outline-none"
                 />
-                <span className="text-[10px] text-slate-400 font-mono ml-1">Lots</span>
+                <span className="text-[11px] sm:text-[10px] text-slate-400 font-mono ml-1">Lots</span>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
                 {LOT_PRESETS.map((lot) => (
                   <button
                     key={lot}
@@ -493,10 +559,10 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
                         manualLotSize: lot,
                       })
                     }
-                    className={`px-1.5 py-0.5 rounded font-mono tabular-nums text-[11px] transition-colors ${
+                    className={`px-2.5 sm:px-1.5 py-2 sm:py-0.5 min-h-[38px] sm:min-h-0 rounded font-mono tabular-nums text-xs sm:text-[11px] transition-colors whitespace-nowrap ${
                       settings.manualLotSize === lot
                         ? 'bg-emerald-400 text-[#090C10] font-semibold'
-                        : 'text-slate-400 hover:text-white hover:bg-white/[0.06]'
+                        : 'text-slate-400 hover:text-white bg-[#151A25] sm:bg-transparent hover:bg-white/[0.06]'
                     }`}
                   >
                     {lot.toFixed(2)}
@@ -506,9 +572,10 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
-              <div className="flex items-center bg-[#151A25] border border-[#E5B94E]/35 rounded px-2 py-0.5">
+              <div className="flex items-center bg-[#151A25] border border-[#E5B94E]/35 rounded-md px-2.5 py-1.5 sm:py-0.5 min-h-[42px] sm:min-h-0">
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0.5}
                   max={10}
                   step={0.5}
@@ -524,11 +591,11 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
                     });
                   }}
                   aria-label="Risk Percent Per Trade (up to 10%)"
-                  className="w-10 bg-transparent font-mono tabular-nums text-xs text-white focus:outline-none"
+                  className="w-14 sm:w-10 bg-transparent font-mono tabular-nums text-base sm:text-xs text-white focus:outline-none"
                 />
-                <span className="text-[10px] font-mono text-[#E5B94E] ml-0.5">%</span>
+                <span className="text-xs sm:text-[10px] font-mono text-[#E5B94E] ml-0.5">%</span>
               </div>
-              <div className="flex items-center gap-1 bg-[#151A25] p-0.5 rounded border border-white/[0.08]">
+              <div className="flex items-center gap-1 bg-[#151A25] p-0.5 rounded-md border border-white/[0.08]">
                 {RISK_PRESETS.map((r) => (
                   <button
                     key={r}
@@ -540,7 +607,7 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
                         riskPercent: r,
                       })
                     }
-                    className={`px-2 py-0.5 rounded font-mono tabular-nums text-[11px] transition-colors ${
+                    className={`px-2.5 sm:px-2 py-1.5 sm:py-0.5 min-h-[36px] sm:min-h-0 rounded font-mono tabular-nums text-xs sm:text-[11px] transition-colors ${
                       settings.riskPercent === r
                         ? 'bg-[#E5B94E] text-[#0B0E14] font-semibold'
                         : 'text-slate-400 hover:text-white'
@@ -555,15 +622,15 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
         </div>
 
         {/* Positive Risk-to-Reward Mode Toggle (NEVER Negative R:R!) */}
-        <div className="flex items-center gap-2">
-          <span className="text-slate-400">Positive R:R</span>
-          <div className="flex items-center gap-1 bg-[#151A25] p-0.5 rounded border border-white/[0.08]">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2">
+          <span className="text-slate-400 text-[11px] sm:text-xs">Positive R:R</span>
+          <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 bg-[#151A25] p-0.5 rounded-md border border-white/[0.08]">
             <button
               type="button"
               onClick={() =>
                 onChangeSettings({ ...settings, rrMode: 'high_winrate', engineId: 'auto_best' })
               }
-              className={`px-2.5 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-2 sm:py-0.5 min-h-[38px] sm:min-h-0 rounded text-xs sm:text-[11px] font-medium transition-colors whitespace-nowrap ${
                 settings.rrMode === 'high_winrate'
                   ? 'bg-[#E5B94E] text-[#090C10] font-semibold'
                   : 'text-slate-400 hover:text-white'
@@ -576,7 +643,7 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
               onClick={() =>
                 onChangeSettings({ ...settings, rrMode: 'positive_rr', engineId: 'auto_best' })
               }
-              className={`px-2.5 py-0.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-2 sm:py-0.5 min-h-[38px] sm:min-h-0 rounded text-xs sm:text-[11px] font-medium transition-colors whitespace-nowrap ${
                 settings.rrMode === 'positive_rr'
                   ? 'bg-emerald-500 text-[#090C10] font-semibold'
                   : 'text-slate-400 hover:text-white'
@@ -588,8 +655,8 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
         </div>
 
         {/* Winning-Only Strategy Selector */}
-        <div className="flex items-center gap-2">
-          <label htmlFor="signal-engine-select" className="text-slate-400">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0">
+          <label htmlFor="signal-engine-select" className="text-slate-400 text-[11px] sm:text-xs shrink-0">
             Winning Strategy
           </label>
           <select
@@ -598,7 +665,7 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
             onChange={(e) =>
               onChangeSettings({ ...settings, engineId: e.target.value as SignalEngineId })
             }
-            className="bg-[#151A25] border border-white/[0.1] text-slate-100 text-xs rounded px-2.5 py-1 focus:outline-none focus:border-[#E5B94E]"
+            className="w-full sm:w-auto max-w-full bg-[#151A25] border border-white/[0.1] text-slate-100 text-base sm:text-xs rounded-md px-3 sm:px-2.5 py-2 sm:py-1 min-h-[42px] sm:min-h-0 focus:outline-none focus:border-[#E5B94E] truncate"
           >
             <option value="auto_best">
               Auto-Best Winner ({activeResult.engineName} · {activeResult.metrics.winRate.toFixed(1)}% WR · {activeResult.metrics.avgRrRatio.toFixed(2)}:1 R:R)
@@ -611,8 +678,8 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
           </select>
         </div>
 
-        {/* History Lookback Window Selector (1W / 1M / 2M / 3M / All) */}
-        <div className="flex items-center gap-2">
+        {/* History Lookback Window Selector (Desktop Inline; Mobile uses Quick Bar above) */}
+        <div className="hidden md:flex items-center gap-2">
           <span className="text-slate-400">History Period</span>
           <div className="flex items-center gap-0.5 bg-[#151A25] p-0.5 rounded border border-white/[0.08]">
             {LOOKBACK_OPTIONS.map((opt) => (
@@ -632,19 +699,19 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 sm:gap-3">
           <button
             type="button"
             onClick={() =>
               onChangeSettings({ ...settings, skipNewsSpikes: !settings.skipNewsSpikes })
             }
-            className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+            className={`px-3 sm:px-2.5 py-2.5 sm:py-1 min-h-[42px] sm:min-h-0 rounded-md text-xs sm:text-[11px] font-medium transition-colors ${
               settings.skipNewsSpikes
                 ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                 : 'bg-[#151A25] text-slate-400 border border-white/[0.08]'
             }`}
           >
-            Skip News Spikes: {settings.skipNewsSpikes ? 'ON' : 'OFF'}
+            Skip News: {settings.skipNewsSpikes ? 'ON' : 'OFF'}
           </button>
 
           <button
@@ -652,16 +719,16 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
             onClick={() =>
               onChangeSettings({ ...settings, autoCompound: !settings.autoCompound })
             }
-            className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
+            className={`px-3 sm:px-2.5 py-2.5 sm:py-1 min-h-[42px] sm:min-h-0 rounded-md text-xs sm:text-[11px] font-medium transition-colors ${
               settings.autoCompound
                 ? 'bg-[#E5B94E]/15 text-[#F5D88B] border border-[#E5B94E]/30'
                 : 'bg-[#151A25] text-slate-400 border border-white/[0.08]'
             }`}
           >
-            Auto-Grow Size: {settings.autoCompound ? 'ON' : 'OFF'}
+            Auto-Grow: {settings.autoCompound ? 'ON' : 'OFF'}
           </button>
 
-          <div className="flex items-center gap-2 font-mono tabular-nums text-[11px] text-slate-300 pl-2 border-l border-white/[0.08]">
+          <div className="hidden md:flex items-center gap-2 font-mono tabular-nums text-[11px] text-slate-300 pl-2 border-l border-white/[0.08]">
             <span>{lookback === 'all' ? 'Overall Made:' : `${lookback.toUpperCase()} Made:`}</span>
             <span
               className={`font-semibold ${

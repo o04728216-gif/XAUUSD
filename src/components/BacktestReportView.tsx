@@ -153,14 +153,14 @@ export const BacktestReportView: React.FC<BacktestReportViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-0.5 p-0.5 bg-[#151A25] border border-white/[0.1] rounded-md">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-0.5 p-0.5 bg-[#151A25] border border-white/[0.1] rounded-md overflow-x-auto no-scrollbar max-w-full">
             {LOOKBACK_OPTIONS.map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => onChangeLookback(opt.id)}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors ${
+                className={`px-3 sm:px-2.5 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
                   lookback === opt.id
                     ? 'bg-[#E5B94E] text-[#090C10] font-semibold'
                     : 'text-slate-400 hover:text-white'
@@ -174,7 +174,7 @@ export const BacktestReportView: React.FC<BacktestReportViewProps> = ({
           <button
             type="button"
             onClick={handleExportCsv}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-200 bg-[#181E2B] hover:bg-[#222B3D] border border-white/[0.1] rounded-md transition-colors"
+            className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 min-h-[42px] sm:min-h-0 text-xs font-semibold text-slate-200 bg-[#181E2B] hover:bg-[#222B3D] border border-white/[0.1] rounded-md transition-colors"
           >
             <Download className="w-3.5 h-3.5 text-[#E5B94E]" />
             <span>Download CSV</span>
@@ -326,38 +326,109 @@ export const BacktestReportView: React.FC<BacktestReportViewProps> = ({
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-0.5 p-0.5 bg-[#0B0E14] border border-white/[0.08] rounded">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
+            <div className="grid grid-cols-3 sm:flex items-center gap-0.5 p-0.5 bg-[#0B0E14] border border-white/[0.08] rounded-md">
               {(['ALL', 'WIN', 'LOSS'] as const).map((tab) => (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => setFilter(tab)}
-                  className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors ${
+                  className={`px-2.5 py-2 sm:py-1 min-h-[38px] sm:min-h-0 text-xs sm:text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
                     filter === tab
                       ? 'bg-[#E5B94E] text-[#0B0E14] font-semibold'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  {tab === 'ALL' ? 'All' : tab === 'WIN' ? 'Won (Hit TP)' : 'Lost (Hit SL)'}
+                  {tab === 'ALL' ? 'All' : tab === 'WIN' ? 'Won (TP)' : 'Lost (SL)'}
                 </button>
               ))}
             </div>
 
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 sm:left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search Mon, BUY, reason..."
-                className="pl-8 pr-3 py-1 bg-[#0B0E14] border border-white/[0.08] rounded text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-[#E5B94E]"
+                className="w-full sm:w-52 pl-9 sm:pl-8 pr-3 py-2 sm:py-1 min-h-[42px] sm:min-h-0 bg-[#0B0E14] border border-white/[0.08] rounded-md text-base sm:text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-[#E5B94E]"
               />
             </div>
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Dedicated Mobile Card List (Zero Horizontal Table Scrolling on Phones) */}
+        <div className="md:hidden divide-y divide-white/[0.06]">
+          {filteredSignals.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-400">
+              No matching signals found.
+            </div>
+          ) : (
+            filteredSignals.slice(0, visibleRows).map((s) => {
+              const isWin = s.outcome === 'WIN';
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => onInspectSignalOnChart(s)}
+                  className="w-full text-left px-3.5 py-3 active:bg-white/[0.04] transition-colors space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-xs text-slate-500">#{s.id}</span>
+                      <span
+                        className={`text-xs font-bold ${
+                          isWin ? 'text-emerald-400' : 'text-red-400'
+                        }`}
+                      >
+                        {isWin ? 'WON (TP)' : 'LOST (SL)'}
+                      </span>
+                      <span className="text-slate-600">·</span>
+                      <span
+                        className={`text-xs font-semibold ${
+                          s.direction === 'BUY' ? 'text-emerald-300' : 'text-red-300'
+                        }`}
+                      >
+                        {s.direction === 'BUY' ? 'BUY' : 'SELL'}
+                      </span>
+                    </div>
+                    <span
+                      className={`font-mono tabular-nums text-sm font-bold shrink-0 ${
+                        s.pnlDollars >= 0 ? 'text-emerald-400' : 'text-red-400'
+                      }`}
+                    >
+                      {fmtMoney(s.pnlDollars)}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-xs">
+                    <div>
+                      <span className="font-sans text-[10px] text-slate-500 block">Entry</span>
+                      <span className="text-slate-200">${s.entryPrice.toFixed(2)}</span>
+                    </div>
+                    <div>
+                      <span className="font-sans text-[10px] text-emerald-400/80 block">Take Profit</span>
+                      <span className="text-emerald-300">${s.tpPrice.toFixed(2)}</span>
+                    </div>
+                    <div>
+                      <span className="font-sans text-[10px] text-red-400/80 block">Stop Loss</span>
+                      <span className="text-red-300">${s.slPrice.toFixed(2)}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span className="font-mono tabular-nums">
+                      {s.weekday} · {fmtDate(s.entryTime)}
+                    </span>
+                    <span className="text-[#E5B94E] font-medium">View Chart →</span>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-white/[0.08] text-[11px] text-slate-400 bg-[#0D1119]">

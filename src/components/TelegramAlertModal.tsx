@@ -139,22 +139,27 @@ export const TelegramAlertModal: React.FC<TelegramAlertModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="telegram-modal-title"
     >
-      <div className="w-full max-w-lg bg-[#11151D] border border-white/[0.12] rounded-lg shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg bg-[#11151D] border-t sm:border border-white/[0.12] rounded-t-3xl sm:rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
+        {/* Mobile Bottom Sheet Drag Handle */}
+        <div className="sm:hidden bg-[#0D1119] pt-2.5 pb-0.5 flex justify-center shrink-0">
+          <div className="w-10 h-1.5 rounded-full bg-white/20" aria-hidden="true" />
+        </div>
+
         {/* Header */}
-        <div className="px-5 py-4 bg-[#0D1119] border-b border-white/[0.08] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Bell className="w-4 h-4 text-[#E5B94E]" />
-            <div>
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 bg-[#0D1119] border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Bell className="w-4 h-4 text-[#E5B94E] shrink-0" />
+            <div className="min-w-0">
               <h2 id="telegram-modal-title" className="font-display text-base font-bold text-white">
                 24/7 Server Telegram Alerts
               </h2>
               <p className="text-[11px] text-slate-400">
-                Runs directly on your VPS/Coolify server—alerts fire even when your laptop is off.
+                Runs directly on your VPS/Coolify server—alerts fire even when your phone or laptop is off.
               </p>
             </div>
           </div>
@@ -162,14 +167,14 @@ export const TelegramAlertModal: React.FC<TelegramAlertModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Telegram settings"
-            className="p-1.5 text-slate-400 hover:text-white rounded hover:bg-white/[0.06] transition-colors"
+            className="min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 sm:p-1.5 flex items-center justify-center text-slate-400 hover:text-white rounded-lg hover:bg-white/[0.06] transition-colors shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5 sm:w-4 sm:h-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+        <div className="p-4 sm:p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-4 overflow-y-auto">
           {/* Live 24/7 Server Status Card */}
           <div
             className={`rounded-md px-3.5 py-3 border ${
@@ -265,15 +270,15 @@ export const TelegramAlertModal: React.FC<TelegramAlertModalProps> = ({
                   }
                   value={form.botToken}
                   onChange={(e) => onChangeForm({ ...form, botToken: e.target.value })}
-                  className="w-full bg-[#0B0E14] border border-white/[0.12] rounded-md pl-3 pr-9 py-2 text-xs font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
+                  className="w-full bg-[#0B0E14] border border-white/[0.12] rounded-md pl-3 pr-11 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-base sm:text-xs font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
                 />
                 <button
                   type="button"
                   onClick={() => setShowToken((v) => !v)}
                   aria-label={showToken ? 'Hide token' : 'Show token'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+                  className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-200"
                 >
-                  {showToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  {showToken ? <EyeOff className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> : <Eye className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
                 </button>
               </div>
             </div>
@@ -296,7 +301,7 @@ export const TelegramAlertModal: React.FC<TelegramAlertModalProps> = ({
                 }
                 value={form.chatId}
                 onChange={(e) => onChangeForm({ ...form, chatId: e.target.value })}
-                className="w-full bg-[#0B0E14] border border-white/[0.12] rounded-md pl-3 pr-3 py-2 text-xs font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
+                className="w-full bg-[#0B0E14] border border-white/[0.12] rounded-md pl-3 pr-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-base sm:text-xs font-mono text-white placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
               />
             </div>
 
@@ -337,25 +342,25 @@ export const TelegramAlertModal: React.FC<TelegramAlertModalProps> = ({
             type="button"
             disabled={!hasCredentials || busy !== null}
             onClick={handleStartWorker}
-            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-md text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-[#090C10] transition-colors"
+            className="w-full flex items-center justify-center gap-2 px-4 py-3 sm:py-2.5 min-h-[48px] sm:min-h-0 rounded-md text-sm sm:text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-[#090C10] transition-colors"
           >
-            <Server className="w-3.5 h-3.5" />
+            <Server className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
             <span>
               {busy === 'worker'
                 ? 'Starting 24/7 Server Monitor...'
                 : workerStatus.running
-                  ? `Update 24/7 Monitor to ${currentTimeframe.toUpperCase()} (${currentEngineName})`
+                  ? `Update 24/7 Monitor (${currentTimeframe.toUpperCase()})`
                   : `Start 24/7 Server Monitor (${currentTimeframe.toUpperCase()})`}
             </span>
           </button>
 
           {/* Secondary Test & Manual Push Buttons */}
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <button
               type="button"
               disabled={!hasCredentials || busy !== null}
               onClick={handleTest}
-              className="flex-1 flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold bg-[#E5B94E] hover:bg-[#F0C968] disabled:opacity-40 text-[#090C10] transition-colors"
+              className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-md text-xs font-semibold bg-[#E5B94E] hover:bg-[#F0C968] disabled:opacity-40 text-[#090C10] transition-colors"
             >
               <Send className="w-3.5 h-3.5" />
               <span>{busy === 'test' ? 'Sending Test...' : 'Send Test Alert'}</span>
@@ -365,7 +370,7 @@ export const TelegramAlertModal: React.FC<TelegramAlertModalProps> = ({
               type="button"
               disabled={!hasCredentials || !latestSignal || busy !== null}
               onClick={handleSendCurrent}
-              className="flex-1 flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-medium bg-[#181E2B] hover:bg-[#222B3D] disabled:opacity-40 text-slate-100 border border-white/[0.1] transition-colors"
+              className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-md text-xs font-medium bg-[#181E2B] hover:bg-[#222B3D] disabled:opacity-40 text-slate-100 border border-white/[0.1] transition-colors"
             >
               <Send className="w-3.5 h-3.5 text-emerald-400" />
               <span>{busy === 'current' ? 'Sending...' : 'Send Latest Signal Now'}</span>

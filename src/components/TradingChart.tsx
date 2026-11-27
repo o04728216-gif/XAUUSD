@@ -94,6 +94,21 @@ export const TradingChart: React.FC<TradingChartProps> = ({
   const [hoverY, setHoverY] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const dragStartRef = useRef<{ x: number; startEndIndex: number } | null>(null);
+  const touchStateRef = useRef<{
+    mode: 'idle' | 'pan' | 'pinch' | 'scroll';
+    startX: number;
+    startY: number;
+    startEndIndex: number;
+    startPinchDist: number;
+    startVisibleCount: number;
+  }>({
+    mode: 'idle',
+    startX: 0,
+    startY: 0,
+    startEndIndex: 0,
+    startPinchDist: 0,
+    startVisibleCount: 110,
+  });
 
   const [showPositions, setShowPositions] = useState(true);
   const [showTrendLines, setShowTrendLines] = useState(true);
@@ -669,6 +684,87 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     setVisibleCount((prev) => Math.max(32, Math.min(340, Math.round(prev * zoomFactor))));
   };
 
+  const handleTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      touchStateRef.current = {
+        mode: 'pinch',
+        startX: (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left,
+        startY: (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top,
+        startEndIndex: viewEnd,
+        startPinchDist: Math.hypot(dx, dy) || 1,
+        startVisibleCount: visibleCount,
+      };
+      return;
+    }
+
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      const x = t.clientX - rect.left;
+      const y = t.clientY - rect.top;
+      touchStateRef.current = {
+        mode: 'idle',
+        startX: x,
+        startY: y,
+        startEndIndex: viewEnd,
+        startPinchDist: 0,
+        startVisibleCount: visibleCount,
+      };
+      // Inspect tapped candle immediately on touch
+      const plotW = Math.max(100, viewportSize.width - 94);
+      const rel = Math.max(0, Math.min(1, (x - 10) / plotW));
+      setHoverIdx(viewStart + Math.floor(rel * visibleCount));
+      setHoverY(y);
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    const st = touchStateRef.current;
+    const rect = e.currentTarget.getBoundingClientRect();
+
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy) || 1;
+      if (st.mode !== 'pinch') {
+        st.mode = 'pinch';
+        st.startPinchDist = dist;
+        st.startVisibleCount = visibleCount;
+      }
+      const scale = st.startPinchDist / dist;
+      setVisibleCount(Math.max(28, Math.min(340, Math.round(st.startVisibleCount * scale))));
+      return;
+    }
+
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      const x = t.clientX - rect.left;
+      const y = t.clientY - rect.top;
+      const dx = x - st.startX;
+      const dy = y - st.startY;
+
+      if (st.mode === 'idle' && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
+        // Horizontal swipe pans the chart; vertical swipe lets the user scroll the page naturally
+        st.mode = Math.abs(dx) >= Math.abs(dy) * 0.9 ? 'pan' : 'scroll';
+      }
+
+      if (st.mode === 'pan') {
+        const plotW = Math.max(100, viewportSize.width - 94);
+        const barStep = plotW / visibleCount;
+        const deltaBars = Math.round(dx / barStep);
+        const minEnd = Math.min(candles.length - 1, Math.max(12, Math.floor(visibleCount * 0.35)));
+        const maxEnd = candles.length - 1 + maxRightOffset;
+        setEndIndex(Math.max(minEnd, Math.min(maxEnd, st.startEndIndex - deltaBars)));
+      }
+    }
+  };
+
+  const handleTouchEnd = () => {
+    touchStateRef.current.mode = 'idle';
+  };
+
   const zoomIn = () => setVisibleCount((prev) => Math.max(32, Math.round(prev * 0.78)));
   const zoomOut = () => setVisibleCount((prev) => Math.min(340, Math.round(prev * 1.28)));
 
@@ -713,8 +809,8 @@ export const TradingChart: React.FC<TradingChartProps> = ({
       }`}
     >
       {/* Toolbar Row 1: Live Gold Price, Countdown, 7 Timeframes & Full Screen */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 bg-[#11151D] border-b border-white/[0.08]">
-        <div className="flex flex-wrap items-center gap-3 text-xs min-w-0">
+      <div className="flex flex-col lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-2 px-3 sm:px-4 py-2.5 bg-[#11151D] border-b border-white/[0.08]">
+        <div className="flex flex-wrap items-center justify-between lg:justify-start gap-2 sm:gap-3 text-xs min-w-0">
           <div className="flex items-center gap-2 whitespace-nowrap">
             <span className="font-display font-bold text-sm text-white">XAU/USD</span>
             {latestPrice !== undefined && (
@@ -728,23 +824,29 @@ export const TradingChart: React.FC<TradingChartProps> = ({
             )}
           </div>
 
-          <span className="text-slate-600" aria-hidden="true">
-            ·
-          </span>
-
           <div className="flex items-center gap-1.5 font-mono tabular-nums text-xs text-slate-200 whitespace-nowrap">
             <Clock className="w-3.5 h-3.5 text-[#E5B94E]" />
-            <span className="font-sans text-[11px] text-slate-400">Next candle:</span>
+            <span className="hidden sm:inline font-sans text-[11px] text-slate-400">Next candle:</span>
             <span className="font-semibold text-white">{countdownText}</span>
+            <button
+              type="button"
+              onClick={onRefreshData}
+              disabled={isLoadingData}
+              title="Refresh live gold candles"
+              aria-label="Refresh live gold candles"
+              className="p-2 sm:p-1.5 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/[0.06] rounded transition-colors disabled:opacity-40"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingData ? 'animate-spin' : ''}`} />
+            </button>
           </div>
 
-          <div className="flex items-center gap-0.5 p-0.5 bg-[#0B0E14] border border-white/[0.08] rounded-md">
+          <div className="w-full sm:w-auto flex items-center gap-0.5 p-0.5 bg-[#0B0E14] border border-white/[0.08] rounded-md overflow-x-auto no-scrollbar">
             {TIMEFRAMES.map((tf) => (
               <button
                 key={tf.id}
                 type="button"
                 onClick={() => onChangeTimeframe(tf.id)}
-                className={`px-2 py-1 text-[11px] font-mono font-medium rounded transition-colors whitespace-nowrap ${
+                className={`flex-1 sm:flex-initial px-2.5 sm:px-2 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-xs sm:text-[11px] font-mono font-medium rounded transition-colors whitespace-nowrap ${
                   timeframe === tf.id
                     ? 'bg-[#E5B94E] text-[#0B0E14] font-semibold'
                     : 'text-slate-400 hover:text-white'
@@ -754,24 +856,14 @@ export const TradingChart: React.FC<TradingChartProps> = ({
               </button>
             ))}
           </div>
-
-          <button
-            type="button"
-            onClick={onRefreshData}
-            disabled={isLoadingData}
-            title="Refresh live gold candles"
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.06] rounded transition-colors disabled:opacity-40"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingData ? 'animate-spin' : ''}`} />
-          </button>
         </div>
 
-        {/* Right Controls */}
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        {/* Right Controls (Clean Horizontal Swipeable Strip on Mobile) */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 lg:pb-0 shrink-0">
           <button
             type="button"
             onClick={() => setShowPositions((v) => !v)}
-            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+            className={`px-2.5 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
               showPositions
                 ? 'bg-emerald-500/20 text-emerald-300'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
@@ -782,7 +874,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           <button
             type="button"
             onClick={() => setShowTrendLines((v) => !v)}
-            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+            className={`px-2.5 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
               showTrendLines
                 ? 'bg-[#E5B94E]/15 text-[#F5D88B]'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
@@ -793,7 +885,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           <button
             type="button"
             onClick={() => setShowNewsBands((v) => !v)}
-            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+            className={`px-2.5 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
               showNewsBands
                 ? 'bg-[#E5B94E]/15 text-[#F5D88B]'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
@@ -802,13 +894,13 @@ export const TradingChart: React.FC<TradingChartProps> = ({
             News Hours
           </button>
 
-          <span className="w-px h-4 bg-white/10 mx-0.5" aria-hidden="true" />
+          <span className="w-px h-4 bg-white/10 mx-0.5 shrink-0" aria-hidden="true" />
 
           <button
             type="button"
             onClick={shiftCandlesAwayFromRight}
             title="Shift candles left for extra right-side room"
-            className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-200 bg-[#181F2E] hover:bg-[#232D42] rounded transition-colors whitespace-nowrap"
+            className="flex items-center gap-1 px-2.5 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-xs font-medium text-slate-200 bg-[#181F2E] hover:bg-[#232D42] rounded transition-colors whitespace-nowrap shrink-0"
           >
             <ArrowLeftToLine className="w-3.5 h-3.5 text-[#E5B94E]" />
             <span>Shift Left</span>
@@ -817,17 +909,17 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           <button
             type="button"
             onClick={() => setShowOverlays((v) => !v)}
-            className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white hover:bg-white/[0.06] rounded transition-colors whitespace-nowrap"
+            className="flex items-center gap-1 px-2.5 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-xs font-medium text-slate-300 hover:text-white hover:bg-white/[0.06] rounded transition-colors whitespace-nowrap shrink-0"
           >
             {showOverlays ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            <span>{showOverlays ? 'Hide Chart HUD' : 'Chart HUD'}</span>
+            <span>{showOverlays ? 'Hide HUD' : 'HUD'}</span>
           </button>
 
           <button
             type="button"
             onClick={zoomIn}
             aria-label="Zoom in"
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.06] rounded transition-colors"
+            className="p-2 sm:p-1.5 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/[0.06] rounded transition-colors shrink-0"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
@@ -835,7 +927,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
             type="button"
             onClick={zoomOut}
             aria-label="Zoom out"
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.06] rounded transition-colors"
+            className="p-2 sm:p-1.5 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/[0.06] rounded transition-colors shrink-0"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
@@ -843,7 +935,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
             type="button"
             onClick={resetView}
             aria-label="Reset chart view"
-            className="p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.06] rounded transition-colors"
+            className="p-2 sm:p-1.5 min-h-[36px] min-w-[36px] sm:min-h-0 sm:min-w-0 flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/[0.06] rounded transition-colors shrink-0"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
@@ -851,24 +943,24 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           <button
             type="button"
             onClick={() => setIsFullscreen((v) => !v)}
-            className="flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-[#0B0E14] bg-[#E5B94E] hover:bg-[#F0C968] rounded transition-colors whitespace-nowrap ml-0.5"
+            className="flex items-center gap-1.5 px-3 py-2 sm:py-1 min-h-[36px] sm:min-h-0 text-xs font-semibold text-[#0B0E14] bg-[#E5B94E] hover:bg-[#F0C968] rounded transition-colors whitespace-nowrap ml-0.5 shrink-0"
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span>{isFullscreen ? 'Exit Full Screen' : 'Full Screen'}</span>
+            <span>{isFullscreen ? 'Exit' : 'Full Screen'}</span>
           </button>
         </div>
       </div>
 
-      {/* Toolbar Row 2: Mon–Fri Signal Jump Bar + Strict Verification Note */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 bg-[#0F131C] border-b border-white/[0.06] text-[11px]">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-slate-400 mr-1">
+      {/* Toolbar Row 2: Mon–Fri Signal Jump Bar (Single-Row Swipeable on Mobile) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-1.5 bg-[#0F131C] border-b border-white/[0.06] text-[11px]">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar w-full lg:w-auto">
+          <span className="hidden sm:inline text-slate-400 mr-1 whitespace-nowrap">
             All Trades ({metrics.totalSignals} · {metrics.historySpanLabel}):
           </span>
           <button
             type="button"
             onClick={() => jumpToWeekday('ALL')}
-            className={`px-2 py-0.5 rounded transition-colors ${
+            className={`px-2.5 sm:px-2 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded transition-colors whitespace-nowrap shrink-0 ${
               activeDayJump === 'ALL'
                 ? 'bg-[#1F2738] text-white font-medium'
                 : 'text-slate-400 hover:text-slate-200'
@@ -883,7 +975,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
                 key={day}
                 type="button"
                 onClick={() => jumpToWeekday(day)}
-                className={`px-2 py-0.5 rounded font-mono tabular-nums transition-colors ${
+                className={`px-2.5 sm:px-2 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded font-mono tabular-nums transition-colors whitespace-nowrap shrink-0 ${
                   activeDayJump === day
                     ? 'bg-[#E5B94E] text-[#0B0E14] font-semibold'
                     : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
@@ -895,7 +987,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           })}
         </div>
 
-        <div className="flex items-center gap-2 text-[11px]">
+        <div className="hidden sm:flex items-center gap-2 text-[11px]">
           <span className={marketInfo.isLive ? 'text-emerald-400' : 'text-amber-400'}>
             {isLoadingData ? 'Updating...' : marketInfo.source}
           </span>
@@ -904,11 +996,11 @@ export const TradingChart: React.FC<TradingChartProps> = ({
         </div>
       </div>
 
-      {/* Main Interactive Canvas Viewport */}
+      {/* Main Interactive Canvas Viewport (Touch-Pan + Pinch-Zoom Enabled!) */}
       <div
         ref={containerRef}
         className={`relative w-full select-none overflow-hidden ${
-          isFullscreen ? 'flex-1' : 'h-[550px]'
+          isFullscreen ? 'flex-1' : 'h-[340px] sm:h-[440px] lg:h-[550px]'
         }`}
       >
         <canvas
@@ -922,16 +1014,21 @@ export const TradingChart: React.FC<TradingChartProps> = ({
             handleMouseUp();
           }}
           onWheel={handleWheel}
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
+          style={{ touchAction: 'pan-y' }}
           className={`block w-full h-full ${isDragging ? 'cursor-grabbing' : 'cursor-crosshair'}`}
         />
 
-        {/* Top-Left Hover Candle Readout */}
+        {/* Top-Left Hover/Tap Candle Readout */}
         {activeCandle && (
-          <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2.5 text-[11px] bg-[#0B0E14]/84 backdrop-blur-xs px-3 py-1.5 rounded border border-white/[0.08] font-mono tabular-nums text-slate-300">
+          <div className="pointer-events-none absolute top-2 sm:top-3 left-2 sm:left-3 right-[78px] sm:right-auto flex flex-wrap items-center gap-x-2 gap-y-0.5 sm:gap-2.5 text-[10px] sm:text-[11px] bg-[#0B0E14]/84 backdrop-blur-xs px-2 sm:px-3 py-1 sm:py-1.5 rounded border border-white/[0.08] font-mono tabular-nums text-slate-300">
             <span className="font-sans text-slate-400">{formatCandleTime(activeCandle, timeframe)}</span>
             <span>O {activeCandle.open.toFixed(2)}</span>
-            <span>H {activeCandle.high.toFixed(2)}</span>
-            <span>L {activeCandle.low.toFixed(2)}</span>
+            <span className="hidden xs:inline sm:inline">H {activeCandle.high.toFixed(2)}</span>
+            <span className="hidden xs:inline sm:inline">L {activeCandle.low.toFixed(2)}</span>
             <span
               className={
                 activeCandle.close >= activeCandle.open
@@ -941,13 +1038,14 @@ export const TradingChart: React.FC<TradingChartProps> = ({
             >
               C {activeCandle.close.toFixed(2)}
             </span>
-            <span className="font-sans text-slate-400">· {friendlySession(activeCandle.session)}</span>
+            <span className="hidden sm:inline font-sans text-slate-400">· {friendlySession(activeCandle.session)}</span>
           </div>
         )}
 
-        {/* Bottom-Left Scroll Hint */}
-        <div className="pointer-events-none absolute bottom-9 left-3 text-[11px] text-slate-400 bg-[#0B0E14]/78 px-2.5 py-1 rounded border border-white/[0.07]">
-          Drag left/right to scroll Mon–Fri green TP &amp; red SL boxes · Scroll wheel to zoom
+        {/* Bottom-Left Scroll/Touch Hint */}
+        <div className="pointer-events-none absolute bottom-8 sm:bottom-9 left-2 sm:left-3 text-[10px] sm:text-[11px] text-slate-400 bg-[#0B0E14]/78 px-2 sm:px-2.5 py-1 rounded border border-white/[0.07]">
+          <span className="sm:hidden">Swipe left/right to pan · Pinch to zoom</span>
+          <span className="hidden sm:inline">Drag left/right to scroll Mon–Fri green TP &amp; red SL boxes · Scroll wheel to zoom</span>
         </div>
 
         {/* Optional On-Chart HUD Overlays */}

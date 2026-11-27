@@ -169,6 +169,8 @@ class ExnessAutoTraderManager {
   private mtApiSessionId = '';
   private lastLiveRefreshAt = 0;
   private isRefreshingLive = false;
+  private lastKeepAliveAttemptAt = 0;
+  private keepAliveInFlight = false;
 
   private executionMode: ExecutionMode = 'live_exness';
   private armed = false;
@@ -287,7 +289,16 @@ class ExnessAutoTraderManager {
       this.maxDailyTrades = Math.max(0, Math.min(10_000, Math.floor(Number(rawDaily))));
     }
 
-    if (process.env.AUTOTRADER_ENABLED === 'true' && (this.executionMode === 'practice' || this.hasExnessCreds())) {
+    const envHasAllExness =
+      Boolean(envLogin && EXNESS_LOGIN_RE.test(envLogin)) &&
+      Boolean(envPass && envPass.length >= 4) &&
+      Boolean(envServer && EXNESS_SERVER_RE.test(envServer));
+    const envAutoTradeFlag = (process.env.AUTOTRADER_ENABLED ?? '').trim().toLowerCase();
+
+    if (envAutoTradeFlag === 'true' && (this.executionMode === 'practice' || this.hasExnessCreds())) {
+      this.armed = true;
+    } else if (envAutoTradeFlag !== 'false' && envHasAllExness && saved?.armed === undefined) {
+      // Single-deploy out-of-the-box: auto-arm when Exness credentials are configured via Coolify env vars
       this.armed = true;
     }
 
@@ -944,9 +955,57 @@ class ExnessAutoTraderManager {
       };
       this.lastLiveRefreshAt = Date.now();
     } catch {
-      // Non-fatal refresh hiccup; next order or confirm will auto-reconnect
+      // Clear stale session so ensureKeepAlive() or the next order immediately reconnects cleanly
+      this.mtApiSessionId = '';
+      this.connected = false;
     } finally {
       this.isRefreshingLive = false;
+    }
+  }
+
+  /**
+   * 24/7 Keep-Alive & Auto-Reconnect for the built-in Direct Exness MT5/MT4 Gateway.
+   * Ensures single-deploy Coolify/Railpack instances stay connected to Exness forever:
+   * - Automatically retries connection if boot had a transient network blip or session dropped.
+   * - Periodically pings & refreshes active MT5/MT4 sessions so they never go idle.
+   */
+  public async ensureKeepAlive(): Promise<void> {
+    if (this.executionMode !== 'live_exness' || !this.hasExnessCreds()) return;
+    if (this.keepAliveInFlight) return;
+
+    const now = Date.now();
+    const usingSidecar = Boolean(getInternalSidecarBase());
+
+    if (!this.connected || (!usingSidecar && !this.mtApiSessionId)) {
+      if (now - this.lastKeepAliveAttemptAt < 45_000) return;
+      this.keepAliveInFlight = true;
+      this.lastKeepAliveAttemptAt = now;
+      try {
+        const res = await this.confirmExnessConnection();
+        if (res.ok) {
+          console.log(`[Exness 24/7] Connected live to ${this.server} (${this.symbol})`);
+        }
+      } catch {
+        // Retry cleanly on next keep-alive interval
+      } finally {
+        this.keepAliveInFlight = false;
+      }
+      return;
+    }
+
+    if (!usingSidecar && now - this.lastLiveRefreshAt >= 45_000) {
+      this.keepAliveInFlight = true;
+      this.lastKeepAliveAttemptAt = now;
+      try {
+        const sid = await this.ensureDirectMtApiSession(false);
+        this.mtApiSessionId = sid;
+        await this.refreshLiveAccountState(true);
+      } catch {
+        this.mtApiSessionId = '';
+        this.connected = false;
+      } finally {
+        this.keepAliveInFlight = false;
+      }
     }
   }
 

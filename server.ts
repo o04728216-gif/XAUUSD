@@ -1018,6 +1018,9 @@ async function runServerWorkerTick(): Promise<void> {
   }
 
   serverWorker.isPolling = true;
+  if (hasAutoTrader) {
+    void exnessAutoTrader.ensureKeepAlive();
+  }
   try {
     const now = Date.now();
     const workerSettings: SignalUserSettings = {
@@ -1445,11 +1448,14 @@ async function startServer() {
 
   // Coolify / VPS health check endpoint
   app.get('/api/health', (_req, res) => {
+    const trader = exnessAutoTrader.getPublicStatus();
     return res.json({
       ok: true,
       workerRunning: serverWorker.running,
       telegramEnabled: serverWorker.telegramEnabled,
       autoTraderArmed: exnessAutoTrader.isArmed(),
+      exnessConnected: trader.connected,
+      mt5Mode: 'direct_built_in',
       timeframe: serverWorker.timeframe,
       lastCheckedAt: serverWorker.lastCheckedAt,
     });
@@ -2235,7 +2241,9 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  let exnessKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
+
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on http://localhost:${PORT}`);
     const { token, chatId, hasServerEnv } = getEffectiveWorkerCreds();
     const hasValidTelegram = TELEGRAM_TOKEN_RE.test(token) && TELEGRAM_CHAT_ID_RE.test(chatId);
@@ -2248,14 +2256,34 @@ async function startServer() {
     }
     if (shouldAutoTelegram || shouldAutoTrade) {
       console.log(
-        `[24/7 Worker] Auto-starting XAU/USD monitor (${serverWorker.timeframe}, ${serverWorker.rrMode}) · Telegram=${shouldAutoTelegram} · ExnessAutoTrader=${shouldAutoTrade}`
+        `[24/7 Worker] Auto-starting XAU/USD monitor (${serverWorker.timeframe}, ${serverWorker.rrMode}) · Telegram=${shouldAutoTelegram} · ExnessAutoTrader=${shouldAutoTrade} · BuiltInMT5=ON`
       );
       startServerWorkerLoop();
     }
     if (exnessAutoTrader.hasExnessCreds() && exnessAutoTrader.getPublicStatus().executionMode === 'live_exness') {
-      void exnessAutoTrader.confirmExnessConnection();
+      void exnessAutoTrader.ensureKeepAlive();
     }
+    // 24/7 background heartbeat: keeps Built-In Direct Exness MT5/MT4 connected & self-healing forever
+    exnessKeepAliveTimer = setInterval(() => {
+      void exnessAutoTrader.ensureKeepAlive();
+    }, 60_000);
   });
+
+  const gracefulShutdown = (signal: string) => {
+    console.log(`[Server] Received ${signal}, shutting down cleanly...`);
+    stopServerWorkerLoop();
+    if (exnessKeepAliveTimer) {
+      clearInterval(exnessKeepAliveTimer);
+      exnessKeepAliveTimer = null;
+    }
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 startServer();

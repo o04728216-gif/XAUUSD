@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, Check, Copy, Zap } from 'lucide-react';
+import { Activity, Bell, Check, Copy, History, Trophy, Zap } from 'lucide-react';
 import { BacktestReportView } from './components/BacktestReportView';
 import {
   AutoTraderStatus,
@@ -1032,8 +1032,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#090C10] text-[#E6E9F0]">
-      {/* Strict 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 h-14 px-5 bg-[#0D1119]/95 backdrop-blur-sm border-b border-white/[0.08] flex items-center justify-between gap-8">
+      {/* Strict 3-Zone Top Bar (Compact 52px Mobile App Bar, Full 56px Desktop Bar) */}
+      <header className="sticky top-0 z-30 h-[52px] lg:h-14 px-3.5 sm:px-5 bg-[#0D1119]/95 backdrop-blur-md border-b border-white/[0.08] flex items-center justify-between gap-3 lg:gap-8">
         <a
           href="#top"
           onClick={(e) => {
@@ -1045,7 +1045,16 @@ export default function App() {
           Aurum Signals
         </a>
 
-        <nav className="flex items-center gap-7 overflow-x-auto">
+        {/* Mobile Center Live Spot Readout */}
+        {livePrice !== undefined && (
+          <div className="lg:hidden flex items-center gap-1.5 font-mono tabular-nums text-xs text-[#F5D88B] whitespace-nowrap">
+            <span className="text-[10px] font-sans text-slate-400">XAU</span>
+            <span className="font-bold">${livePrice.toFixed(2)}</span>
+          </div>
+        )}
+
+        {/* Desktop Nav Links */}
+        <nav className="hidden lg:flex items-center gap-7">
           {navItems.map((item) => {
             const isActive = activeView === item.id;
             return (
@@ -1066,6 +1075,7 @@ export default function App() {
           })}
         </nav>
 
+        {/* Right Action Zone (1 Primary Copy CTA on Mobile; Full Desk Controls on Desktop) */}
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
@@ -1073,7 +1083,7 @@ export default function App() {
               void refreshAutoTraderStatus();
               setIsAutoTraderOpen(true);
             }}
-            className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+            className={`hidden lg:flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
               autoTraderStatus.armed
                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/20'
                 : 'bg-[#181E2B] text-slate-200 border-white/[0.1] hover:bg-[#222B3D]'
@@ -1097,7 +1107,7 @@ export default function App() {
               void refreshWorkerStatus();
               setIsTelegramOpen(true);
             }}
-            className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+            className={`hidden lg:flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
               workerStatus.running
                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/20'
                 : 'bg-[#181E2B] text-slate-200 border-white/[0.1] hover:bg-[#222B3D]'
@@ -1110,16 +1120,17 @@ export default function App() {
           <button
             type="button"
             onClick={handleCopyActiveSignal}
-            className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#090C10] bg-[#E5B94E] hover:bg-[#F0C968] rounded-md transition-colors whitespace-nowrap"
+            className="flex items-center gap-1.5 px-3 lg:px-4 py-2 min-h-[38px] lg:min-h-0 text-xs font-semibold text-[#090C10] bg-[#E5B94E] hover:bg-[#F0C968] active:scale-[0.98] rounded-md transition-all whitespace-nowrap"
           >
             {copiedHeader ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copiedHeader ? 'Signal Copied' : 'Copy Active Signal'}</span>
+            <span className="lg:hidden">{copiedHeader ? 'Copied' : 'Copy Signal'}</span>
+            <span className="hidden lg:inline">{copiedHeader ? 'Signal Copied' : 'Copy Active Signal'}</span>
           </button>
         </div>
       </header>
 
       {/* Main Signal Desk Workspace */}
-      <main className="flex-1 w-full max-w-[1640px] mx-auto px-4 lg:px-6 py-4 lg:py-5 space-y-4">
+      <main className="flex-1 w-full max-w-[1640px] mx-auto px-3 sm:px-4 lg:px-6 py-3 sm:py-4 lg:py-5 space-y-3 sm:space-y-4">
         {activeView === 'signals' && (
           <>
             <SmartTimeframeRadar
@@ -1387,8 +1398,8 @@ export default function App() {
         )}
       </main>
 
-      {/* Honest Trading Risk Disclosure Footer */}
-      <footer className="mt-auto border-t border-white/[0.06] bg-[#0B0E14] px-5 py-3 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
+      {/* Honest Trading Risk Disclosure Footer (extra bottom clearance on mobile for bottom nav bar) */}
+      <footer className="mt-auto border-t border-white/[0.06] bg-[#0B0E14] px-4 lg:px-5 pt-3 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-3 text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-2">
         <span>
           Zero-Repaint Engine: Signals confirm strictly on closed candles, execute at the next candle&apos;s immutable open, and verify every win/loss strictly by physical candle touch on live Forex XAU/USD data. Past performance never guarantees future results; trading Gold carries substantial risk of loss.
         </span>
@@ -1396,6 +1407,88 @@ export default function App() {
           Feed: {marketInfo.source} · {timeframe.toUpperCase()}
         </span>
       </footer>
+
+      {/* Fixed Thumb-Zone Mobile Bottom Tab Bar (5 core destinations, <=15% combined sticky height) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0D1119]/95 backdrop-blur-md border-t border-white/[0.1] pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="grid grid-cols-5 h-[60px] items-center">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('signals');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 h-full min-h-[44px] transition-colors ${
+              activeView === 'signals' ? 'text-[#E5B94E]' : 'text-slate-400 active:text-white'
+            }`}
+          >
+            <Activity className="w-5 h-5" />
+            <span className="text-[10px] font-medium tracking-tight">Signals</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('history');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 h-full min-h-[44px] transition-colors ${
+              activeView === 'history' ? 'text-[#E5B94E]' : 'text-slate-400 active:text-white'
+            }`}
+          >
+            <History className="w-5 h-5" />
+            <span className="text-[10px] font-medium tracking-tight">History</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('lab');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 h-full min-h-[44px] transition-colors ${
+              activeView === 'lab' ? 'text-[#E5B94E]' : 'text-slate-400 active:text-white'
+            }`}
+          >
+            <Trophy className="w-5 h-5" />
+            <span className="text-[10px] font-medium tracking-tight">Strategies</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              void refreshAutoTraderStatus();
+              setIsAutoTraderOpen(true);
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 h-full min-h-[44px] transition-colors ${
+              autoTraderStatus.armed ? 'text-emerald-400' : 'text-slate-400 active:text-white'
+            }`}
+          >
+            <Zap className="w-5 h-5" />
+            <span className="text-[10px] font-medium tracking-tight">
+              {autoTraderStatus.armed ? 'Exness ON' : 'Exness'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              void refreshWorkerStatus();
+              setIsTelegramOpen(true);
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 h-full min-h-[44px] transition-colors ${
+              workerStatus.running ? 'text-emerald-400' : 'text-slate-400 active:text-white'
+            }`}
+          >
+            <Bell className="w-5 h-5" />
+            <span className="text-[10px] font-medium tracking-tight">
+              {workerStatus.running ? 'TG Live' : 'Telegram'}
+            </span>
+          </button>
+        </div>
+      </nav>
 
       <TelegramAlertModal
         isOpen={isTelegramOpen}

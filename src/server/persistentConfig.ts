@@ -51,7 +51,22 @@ const KEY_SALT = Buffer.from('aurum-signals-vault-salt-v1', 'utf8');
 
 function resolveDataDir(): string {
   const envDir = (process.env.AURUM_DATA_DIR ?? '').trim();
-  const base = envDir ? path.resolve(envDir) : path.resolve(process.cwd(), '.aurum-data');
+  let base: string;
+  if (envDir) {
+    base = path.resolve(envDir);
+  } else {
+    // Auto-detect Coolify / Docker persistent volume mounted at /app/data
+    let hasAppData = false;
+    try {
+      if (fs.existsSync('/app/data') && fs.statSync('/app/data').isDirectory()) {
+        fs.accessSync('/app/data', fs.constants.W_OK);
+        hasAppData = true;
+      }
+    } catch {
+      hasAppData = false;
+    }
+    base = hasAppData ? '/app/data' : path.resolve(process.cwd(), '.aurum-data');
+  }
   try {
     fs.mkdirSync(base, { recursive: true, mode: 0o700 });
   } catch {

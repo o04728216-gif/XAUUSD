@@ -304,15 +304,20 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="exness-modal-title"
     >
-      <div className="w-full max-w-xl bg-[#11151D] border border-white/[0.12] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="w-full max-w-xl bg-[#11151D] border-t sm:border border-white/[0.12] rounded-t-3xl sm:rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]">
+        {/* Mobile Bottom Sheet Drag Handle */}
+        <div className="sm:hidden bg-[#151A25] pt-2.5 pb-0.5 flex justify-center shrink-0">
+          <div className="w-10 h-1.5 rounded-full bg-white/20" aria-hidden="true" />
+        </div>
+
         {/* Header */}
-        <div className="px-5 py-4 bg-[#151A25] border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
-          <div>
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 bg-[#151A25] border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
             <h2 id="exness-modal-title" className="font-display text-base font-bold text-white">
               Exness Auto-Trader
             </h2>
@@ -324,21 +329,21 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Exness settings"
-            className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors"
+            className="min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 p-2 sm:p-1.5 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5 sm:w-4 sm:h-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4 overflow-y-auto text-xs">
+        <div className="p-4 sm:p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-4 overflow-y-auto text-xs">
           {/* Clean 2-Mode Switcher */}
           <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#090C10] border border-white/[0.09] rounded-lg">
             <button
               type="button"
               onClick={() => handleModeChange('live_exness')}
               disabled={isBusy}
-              className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors ${
+              className={`py-2.5 sm:py-2 px-3 min-h-[44px] sm:min-h-0 rounded-md text-xs font-semibold transition-colors ${
                 !isPractice
                   ? 'bg-[#E5B94E] text-[#090C10]'
                   : 'text-slate-400 hover:text-white'
@@ -350,13 +355,13 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
               type="button"
               onClick={() => handleModeChange('practice')}
               disabled={isBusy}
-              className={`py-2 px-3 rounded-md text-xs font-semibold transition-colors ${
+              className={`py-2.5 sm:py-2 px-3 min-h-[44px] sm:min-h-0 rounded-md text-xs font-semibold transition-colors ${
                 isPractice
                   ? 'bg-emerald-400 text-[#090C10]'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Built-In Practice Account
+              Built-In Practice
             </button>
           </div>
 
@@ -533,7 +538,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   onChange={(e) => onChangeForm({ ...form, server: e.target.value })}
                   placeholder="e.g. Exness-MT5Trial10"
                   autoComplete="off"
-                  className="w-full px-3 py-2 bg-[#090C10] border border-white/[0.12] rounded-md text-xs text-white font-mono placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
+                  className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
                 />
                 <datalist id="exness-server-suggestions">
                   {COMMON_EXNESS_SERVERS.map((srv) => (
@@ -555,7 +560,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                     onChange={(e) => onChangeForm({ ...form, login: e.target.value })}
                     placeholder={status.maskedLogin ? `Saved (${status.maskedLogin})` : 'Your MT5 / MT4 login number'}
                     autoComplete="off"
-                    className="w-full px-3 py-2 bg-[#090C10] border border-white/[0.12] rounded-md text-xs text-white font-mono placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
+                    className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
                   />
                 </div>
 
@@ -571,15 +576,15 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                       onChange={(e) => onChangeForm({ ...form, password: e.target.value })}
                       placeholder={status.hasExnessCreds ? 'Saved securely on server' : 'Your Exness password'}
                       autoComplete="new-password"
-                      className="w-full pl-3 pr-9 py-2 bg-[#090C10] border border-white/[0.12] rounded-md text-xs text-white font-mono placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
+                      className="w-full pl-3 pr-11 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-300"
                     >
-                      {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      {showPassword ? <EyeOff className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> : <Eye className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
                     </button>
                   </div>
                 </div>
@@ -590,12 +595,12 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                 type="button"
                 onClick={handleConfirm}
                 disabled={isBusy}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-md font-semibold text-xs bg-[#181E2B] hover:bg-[#222B3D] text-white border border-white/[0.14] transition-colors disabled:opacity-50"
+                className="w-full flex items-center justify-center gap-2 px-4 py-3 sm:py-2.5 min-h-[46px] sm:min-h-0 rounded-md font-semibold text-sm sm:text-xs bg-[#181E2B] hover:bg-[#222B3D] text-white border border-white/[0.14] transition-colors disabled:opacity-50"
               >
                 {busyAction === 'confirm' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E5B94E]" />
+                  <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin text-[#E5B94E]" />
                 ) : (
-                  <PlugZap className="w-3.5 h-3.5 text-[#E5B94E]" />
+                  <PlugZap className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#E5B94E]" />
                 )}
                 <span>
                   {busyAction === 'confirm'
@@ -622,7 +627,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   id="exness-symbol-select"
                   value={form.symbol}
                   onChange={(e) => onChangeForm({ ...form, symbol: e.target.value })}
-                  className="w-full px-3 py-2 bg-[#090C10] border border-white/[0.12] rounded-md text-xs text-white focus:outline-none focus:border-[#E5B94E]"
+                  className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white focus:outline-none focus:border-[#E5B94E]"
                 >
                   {GOLD_SYMBOLS.map((s) => (
                     <option key={s.value} value={s.value}>
@@ -642,7 +647,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   onChange={(e) =>
                     onChangeForm({ ...form, lotMode: e.target.value as 'strategy' | 'fixed' })
                   }
-                  className="w-full px-3 py-2 bg-[#090C10] border border-white/[0.12] rounded-md text-xs text-white focus:outline-none focus:border-[#E5B94E]"
+                  className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white focus:outline-none focus:border-[#E5B94E]"
                 >
                   <option value="strategy">Auto Risk Lots (Min 0.01)</option>
                   <option value="fixed">Fixed Lot Size</option>
@@ -650,7 +655,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               {form.lotMode === 'fixed' ? (
                 <div className="space-y-1">
                   <label htmlFor="exness-fixed-lots" className="text-slate-400 text-[11px] block">
@@ -659,6 +664,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   <input
                     id="exness-fixed-lots"
                     type="number"
+                    inputMode="decimal"
                     min={0.01}
                     max={10}
                     step={0.01}
@@ -669,7 +675,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                         fixedLots: Math.max(0.01, Number(e.target.value) || 0.01),
                       })
                     }
-                    className="w-full px-2.5 py-1.5 bg-[#090C10] border border-white/[0.12] rounded-md text-xs text-white font-mono focus:outline-none focus:border-[#E5B94E]"
+                    className="w-full px-2.5 py-2 sm:py-1.5 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono focus:outline-none focus:border-[#E5B94E]"
                   />
                 </div>
               ) : (
@@ -680,6 +686,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   <input
                     id="exness-max-lots"
                     type="number"
+                    inputMode="decimal"
                     min={0.01}
                     max={20}
                     step={0.01}
@@ -690,7 +697,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                         maxLots: Math.max(0.01, Number(e.target.value) || 0.05),
                       })
                     }
-                    className="w-full px-2.5 py-1.5 bg-[#090C10] border border-white/[0.12] rounded-md text-xs text-white font-mono focus:outline-none focus:border-[#E5B94E]"
+                    className="w-full px-2.5 py-2 sm:py-1.5 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono focus:outline-none focus:border-[#E5B94E]"
                   />
                 </div>
               )}
@@ -702,6 +709,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                 <input
                   id="exness-max-open"
                   type="number"
+                  inputMode="numeric"
                   min={1}
                   max={10}
                   step={1}
@@ -712,11 +720,11 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                       maxOpenPositions: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
                     })
                   }
-                  className="w-full px-2.5 py-1.5 bg-[#090C10] border border-white/[0.12] rounded-md text-xs text-white font-mono focus:outline-none focus:border-[#E5B94E]"
+                  className="w-full px-2.5 py-2 sm:py-1.5 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono focus:outline-none focus:border-[#E5B94E]"
                 />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1 col-span-2 sm:col-span-1">
                 <div className="flex items-center justify-between gap-1">
                   <label htmlFor="exness-max-daily" className="text-slate-400 text-[11px] block">
                     Max Trades / Day
@@ -729,7 +737,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                         maxDailyTrades: form.maxDailyTrades === 0 ? 15 : 0,
                       })
                     }
-                    className={`text-[10px] font-semibold transition-colors ${
+                    className={`text-[11px] sm:text-[10px] font-semibold transition-colors py-0.5 ${
                       form.maxDailyTrades === 0
                         ? 'text-emerald-400 hover:text-emerald-300'
                         : 'text-[#E5B94E] hover:text-[#F5D88B]'
@@ -743,7 +751,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                     id="exness-max-daily"
                     type="button"
                     onClick={() => onChangeForm({ ...form, maxDailyTrades: 15 })}
-                    className="w-full px-2.5 py-1.5 bg-emerald-950/35 border border-emerald-500/35 rounded-md text-xs text-emerald-300 font-mono font-semibold text-left hover:bg-emerald-950/55 transition-colors"
+                    className="w-full px-2.5 py-2 sm:py-1.5 min-h-[44px] sm:min-h-0 bg-emerald-950/35 border border-emerald-500/35 rounded-md text-sm sm:text-xs text-emerald-300 font-mono font-semibold text-left hover:bg-emerald-950/55 transition-colors"
                   >
                     Unlimited
                   </button>
@@ -751,6 +759,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   <input
                     id="exness-max-daily"
                     type="number"
+                    inputMode="numeric"
                     min={0}
                     max={10000}
                     step={1}
@@ -766,7 +775,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                         maxDailyTrades: Math.max(0, Math.min(10000, Math.floor(Number(raw)))),
                       });
                     }}
-                    className="w-full px-2.5 py-1.5 bg-[#090C10] border border-white/[0.12] rounded-md text-xs text-white font-mono focus:outline-none focus:border-[#E5B94E]"
+                    className="w-full px-2.5 py-2 sm:py-1.5 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono focus:outline-none focus:border-[#E5B94E]"
                   />
                 )}
               </div>
@@ -775,7 +784,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
             {/* Smart Multi-Timeframe Auto-Switch & Confidence Gate */}
             <div className="mt-2 pt-3 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-white font-semibold">Smart Multi-Timeframe Auto-Switch</span>
                   <span
                     className={`text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded ${
@@ -791,12 +800,12 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   Scans 1M–1D 24/7, auto-switches to the #1 profitable timeframe, and only fires HTF-aligned signals above your confidence gate.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 <select
                   aria-label="Minimum signal confidence"
                   value={minConfidence}
                   onChange={(e) => onChangeMinConfidence(Number(e.target.value))}
-                  className="bg-[#090C10] border border-white/[0.12] rounded-md px-2 py-1 text-[11px] font-mono text-white focus:outline-none focus:border-[#E5B94E]"
+                  className="flex-1 sm:flex-none bg-[#090C10] border border-white/[0.12] rounded-md px-2.5 py-2 sm:px-2 sm:py-1 min-h-[42px] sm:min-h-0 text-base sm:text-[11px] font-mono text-white focus:outline-none focus:border-[#E5B94E]"
                 >
                   <option value={65}>Gate: 65%+ Conf</option>
                   <option value={72}>Gate: 72%+ Conf (Rec)</option>
@@ -805,7 +814,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onToggleAutoSwitch(!autoSwitchTimeframe)}
-                  className={`px-3 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                  className={`flex-1 sm:flex-none px-3 py-2 sm:py-1 min-h-[42px] sm:min-h-0 rounded-md text-xs sm:text-[11px] font-semibold border transition-colors ${
                     autoSwitchTimeframe
                       ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40'
                       : 'bg-[#181E2B] text-slate-300 border-white/[0.12]'
@@ -827,7 +836,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   value={form.adminPasscode}
                   onChange={(e) => onChangeForm({ ...form, adminPasscode: e.target.value })}
                   placeholder="Enter your protection passcode"
-                  className="w-full px-3 py-2 bg-[#090C10] border border-white/[0.12] rounded-md text-xs text-white focus:outline-none focus:border-[#E5B94E]"
+                  className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white focus:outline-none focus:border-[#E5B94E]"
                 />
               </div>
             )}
@@ -863,12 +872,12 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                 type="button"
                 onClick={handlePushNow}
                 disabled={isBusy}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-md font-semibold text-xs bg-emerald-400 hover:bg-emerald-300 text-[#090C10] transition-colors disabled:opacity-50"
+                className="w-full min-h-[48px] sm:min-h-0 flex items-center justify-center gap-2 px-4 py-3 sm:py-2.5 rounded-lg sm:rounded-md font-semibold text-sm sm:text-xs bg-emerald-400 hover:bg-emerald-300 active:scale-[0.99] text-[#090C10] transition-all disabled:opacity-50"
               >
                 {busyAction === 'push' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin" />
                 ) : (
-                  <Send className="w-3.5 h-3.5" />
+                  <Send className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                 )}
                 <span>
                   {busyAction === 'push'
@@ -900,13 +909,13 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
           )}
 
           {/* 24/7 Auto-Trade Controls */}
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5">
             {status.armed ? (
               <button
                 type="button"
                 onClick={handleDisarm}
                 disabled={isBusy}
-                className="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-md font-semibold text-xs bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/35 transition-colors disabled:opacity-50"
+                className="flex-1 flex items-center justify-center gap-1.5 px-4 py-3 sm:py-2.5 min-h-[48px] sm:min-h-0 rounded-md font-semibold text-sm sm:text-xs bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/35 transition-colors disabled:opacity-50"
               >
                 <Square className="w-3.5 h-3.5" />
                 <span>{busyAction === 'disarm' ? 'Turning Off...' : 'Turn Off Auto-Trade'}</span>
@@ -916,7 +925,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                 type="button"
                 onClick={handleArm}
                 disabled={isBusy}
-                className="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-md font-semibold text-xs bg-[#E5B94E] hover:bg-[#F0C968] text-[#090C10] transition-colors disabled:opacity-50"
+                className="flex-1 flex items-center justify-center gap-1.5 px-4 py-3 sm:py-2.5 min-h-[48px] sm:min-h-0 rounded-md font-semibold text-sm sm:text-xs bg-[#E5B94E] hover:bg-[#F0C968] text-[#090C10] transition-colors disabled:opacity-50"
               >
                 <Play className="w-3.5 h-3.5" />
                 <span>
@@ -933,7 +942,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
               type="button"
               onClick={handleKill}
               disabled={isBusy}
-              className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-md font-semibold text-xs bg-red-950/50 hover:bg-red-900/60 text-red-200 border border-red-500/35 transition-colors disabled:opacity-50 whitespace-nowrap"
+              className="flex items-center justify-center gap-1.5 px-3.5 py-3 sm:py-2.5 min-h-[44px] sm:min-h-0 rounded-md font-semibold text-xs bg-red-950/50 hover:bg-red-900/60 text-red-200 border border-red-500/35 transition-colors disabled:opacity-50 whitespace-nowrap"
             >
               <OctagonAlert className="w-3.5 h-3.5 text-red-400" />
               <span>Stop &amp; Close Open Gold Trades</span>

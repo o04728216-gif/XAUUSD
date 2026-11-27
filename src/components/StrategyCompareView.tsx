@@ -95,43 +95,43 @@ export const StrategyCompareView: React.FC<StrategyCompareViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-1 bg-[#0B0E14] p-1 rounded-md border border-white/[0.08]">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
+          <div className="grid grid-cols-2 sm:flex items-center gap-1 bg-[#0B0E14] p-1 rounded-md border border-white/[0.08]">
             <button
               type="button"
               onClick={() => onChangeRrMode('high_winrate')}
-              className={`px-3 py-1.5 rounded text-xs font-medium transition-colors ${
+              className={`px-3 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 rounded text-xs font-medium transition-colors ${
                 rrMode === 'high_winrate'
                   ? 'bg-[#E5B94E] text-[#090C10] font-semibold'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Max Win Rate (1.1:1+ R:R)
+              Max WR (1.1:1+)
             </button>
             <button
               type="button"
               onClick={() => onChangeRrMode('positive_rr')}
-              className={`px-3 py-1.5 rounded text-xs font-medium transition-colors ${
+              className={`px-3 py-2 sm:py-1.5 min-h-[40px] sm:min-h-0 rounded text-xs font-medium transition-colors ${
                 rrMode === 'positive_rr'
                   ? 'bg-emerald-500 text-[#090C10] font-semibold'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Extended Positive (1.6:1+ R:R)
+              Extended (1.6:1+)
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => onSelectEngine('auto_best')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold transition-colors ${
+            className={`flex items-center justify-center gap-2 px-4 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 rounded-md text-xs font-semibold transition-colors ${
               selectedEngineId === 'auto_best'
                 ? 'bg-[#E5B94E] text-[#0B0E14]'
                 : 'bg-[#181E2B] text-slate-200 hover:bg-[#222B3D] border border-white/[0.1]'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
               {selectedEngineId === 'auto_best'
                 ? `Auto-Best Active (#1: ${topEngine?.engineName ?? ''})`
                 : 'Enable Auto-Select Best Winner'}
@@ -182,9 +182,92 @@ export const StrategyCompareView: React.FC<StrategyCompareViewProps> = ({
         </svg>
       </div>
 
-      {/* Ranked Winning-Only Leaderboard Table */}
+      {/* Ranked Winning-Only Leaderboard (Mobile Cards + Desktop Table) */}
       <div className="bg-[#11151D] border border-white/[0.08] rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Mobile Strategy Cards */}
+        <div className="md:hidden divide-y divide-white/[0.06]">
+          {winningRanked.map((r, idx) => {
+            const isActive = r.engineId === activeResolvedId;
+            const isBest = idx === 0;
+            return (
+              <div
+                key={r.engineId}
+                className={`p-3.5 space-y-3 ${isActive ? 'bg-[#E5B94E]/[0.07]' : ''}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      {isBest ? (
+                        <span className="inline-flex items-center gap-1 text-[#E5B94E] font-mono text-xs font-bold">
+                          <Trophy className="w-3.5 h-3.5" />
+                          #1 BEST
+                        </span>
+                      ) : (
+                        <span className="font-mono text-xs text-slate-500">#{idx + 1}</span>
+                      )}
+                      <span className="font-semibold text-sm text-white truncate">{r.engineName}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">{r.engineTagline}</p>
+                  </div>
+                  <div className="text-right font-mono tabular-nums shrink-0">
+                    <div
+                      className={`text-sm font-bold ${
+                        r.metrics.netProfit >= 0 ? 'text-emerald-400' : 'text-red-400'
+                      }`}
+                    >
+                      {fmtMoney(r.metrics.netProfit)}
+                    </div>
+                    <div className="text-[10px] text-[#F5D88B]">
+                      Bal ${r.metrics.finalEquity.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-4 gap-2 bg-[#0B0E14] border border-white/[0.06] rounded-md p-2 font-mono tabular-nums text-center">
+                  <div>
+                    <div className="font-sans text-[10px] text-slate-500">Win Rate</div>
+                    <div className="text-xs font-bold text-emerald-300 mt-0.5">
+                      {r.metrics.winRate.toFixed(1)}%
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-sans text-[10px] text-slate-500">Avg R:R</div>
+                    <div className="text-xs font-semibold text-emerald-400 mt-0.5">
+                      {r.metrics.avgRrRatio.toFixed(2)}:1
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-sans text-[10px] text-slate-500">PF</div>
+                    <div className="text-xs font-semibold text-slate-200 mt-0.5">
+                      {r.metrics.profitFactor.toFixed(2)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-sans text-[10px] text-slate-500">Trades</div>
+                    <div className="text-xs font-semibold text-white mt-0.5">
+                      {r.metrics.totalSignals}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onSelectEngine(r.engineId)}
+                  className={`w-full flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-md text-xs font-semibold transition-colors active:scale-[0.98] ${
+                    isActive
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                      : 'bg-[#181E2B] hover:bg-[#E5B94E] text-slate-100 hover:text-[#0B0E14] border border-white/[0.1]'
+                  }`}
+                >
+                  {isActive && <Check className="w-4 h-4" />}
+                  <span>{isActive ? 'Currently Active Strategy' : 'Activate This Strategy'}</span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-white/[0.08] text-[11px] text-slate-400 bg-[#0D1119]">
