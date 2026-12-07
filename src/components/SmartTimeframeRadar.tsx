@@ -1,11 +1,12 @@
 import React from 'react';
 import { ArrowDownRight, ArrowUpRight, CheckCircle2, Minus, RefreshCw, ShieldCheck, Sparkles } from 'lucide-react';
 import type { SmartRadarSnapshot, SmartTimeframeRank } from '../engine/smartScanner';
-import type { Timeframe } from '../types/strategy';
+import type { LookbackWindow, Timeframe } from '../types/strategy';
 
 interface SmartTimeframeRadarProps {
   radar: SmartRadarSnapshot | null;
   isLoading: boolean;
+  lookback: LookbackWindow;
   autoSwitchEnabled: boolean;
   onToggleAutoSwitch: (enabled: boolean) => void;
   minConfidence: number;
@@ -27,6 +28,7 @@ function fmtNet(val: number): string {
 export const SmartTimeframeRadar: React.FC<SmartTimeframeRadarProps> = ({
   radar,
   isLoading,
+  lookback,
   autoSwitchEnabled,
   onToggleAutoSwitch,
   minConfidence,
@@ -37,6 +39,7 @@ export const SmartTimeframeRadar: React.FC<SmartTimeframeRadarProps> = ({
 }) => {
   const rankings: SmartTimeframeRank[] = radar?.rankings ?? [];
   const candidate = radar?.activeTradeCandidate ?? null;
+  const periodTag = lookback === 'all' ? 'All' : lookback.toUpperCase();
 
   return (
     <section
@@ -79,7 +82,9 @@ export const SmartTimeframeRadar: React.FC<SmartTimeframeRadarProps> = ({
               </span>
             ) : radar ? (
               <span className="text-slate-300 truncate">
-                <span className="text-[#E5B94E] font-semibold">Best Money-Maker:</span>{' '}
+                <span className="text-[#E5B94E] font-semibold">
+                  Best Money-Maker ({periodTag}):
+                </span>{' '}
                 <span className="text-white font-semibold">{radar.bestMoneyTimeframe.toUpperCase()}</span>{' '}
                 <span className="text-slate-400">· {radar.bestMoneyEngineName}</span>
               </span>

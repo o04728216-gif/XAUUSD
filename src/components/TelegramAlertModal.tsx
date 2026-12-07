@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Bell, CheckCircle2, Eye, EyeOff, Power, Send, Server, X, XCircle } from 'lucide-react';
-import { RrMode, SignalEngineId, SignalRecord, Timeframe } from '../types/strategy';
+import { LookbackWindow, RrMode, SignalEngineId, SignalRecord, Timeframe } from '../types/strategy';
 
 export interface TelegramDeliveryLog {
   id: number;
@@ -26,6 +26,8 @@ export interface ServerWorkerStatus {
   lotSizingMode?: 'auto_risk' | 'manual_lot';
   manualLotSize?: number;
   skipNewsSpikes?: boolean;
+  skipWeekends?: boolean;
+  lookback?: LookbackWindow;
   autoCompound?: boolean;
   autoSwitchTimeframe?: boolean;
   minConfidence?: number;

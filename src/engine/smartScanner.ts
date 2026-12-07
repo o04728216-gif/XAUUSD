@@ -1,12 +1,14 @@
 import type {
   Candle,
   ConcreteEngineId,
+  LookbackWindow,
   SignalRecord,
   SignalRunResult,
   Timeframe,
 } from '../types/strategy.ts';
 import {
   evaluateAllSignalEngines,
+  sliceSignalRunByLookback,
   type LockedLiveExit,
   type SignalUserSettings,
 } from './signalEngine.ts';
@@ -44,6 +46,7 @@ export interface SmartTimeframeRank {
 export interface SmartRadarSnapshot {
   updatedAt: number;
   rrMode: SignalUserSettings['rrMode'];
+  lookback: LookbackWindow;
   minConfidence: number;
   bestMoneyTimeframe: Timeframe;
   bestMoneyEngineName: string;
@@ -297,7 +300,8 @@ export function evaluateSmartMultiTimeframeRadar(
   candlesByTf: Partial<Record<Timeframe, Candle[]>>,
   baseSettings: SignalUserSettings,
   minConfidence = 72,
-  liveLockedExits?: Record<string, LockedLiveExit>
+  liveLockedExits?: Record<string, LockedLiveExit>,
+  lookback: LookbackWindow = 'all'
 ): RankedTimeframeBundle {
   const clampedMinConf = Math.max(55, Math.min(92, Math.round(minConfidence)));
   const htfTrends: Partial<Record<Timeframe, TrendBias>> = {};
@@ -319,6 +323,32 @@ export function evaluateSmartMultiTimeframeRadar(
     engineId: 'auto_best',
   };
 
+  // Scale minimum sample & caps cleanly to match the selected History Period (1W / 1M / 2M / 3M / All)
+  const minTradesThreshold: Record<LookbackWindow, number> = {
+    '1w': 2,
+    '1m': 3,
+    '2m': 5,
+    '3m': 6,
+    all: 10,
+  };
+  const netRCapByLookback: Record<LookbackWindow, number> = {
+    '1w': 10,
+    '1m': 25,
+    '2m': 45,
+    '3m': 55,
+    all: 70,
+  };
+  const velocityCapByLookback: Record<LookbackWindow, number> = {
+    '1w': 25,
+    '1m': 75,
+    '2m': 140,
+    '3m': 190,
+    all: 250,
+  };
+  const minTradesReq = minTradesThreshold[lookback];
+  const netRCap = netRCapByLookback[lookback];
+  const velocityCap = velocityCapByLookback[lookback];
+
   for (const tf of SCAN_TIMEFRAMES) {
     const candles = candlesByTf[tf];
     if (!candles || candles.length < 60) continue;
@@ -326,7 +356,9 @@ export function evaluateSmartMultiTimeframeRadar(
     const evaluated = evaluateAllSignalEngines(candles, scanSettings, tf, {
       liveLockedExits,
     });
-    const active = evaluated.active;
+    // Slice each timeframe strictly to the selected History Period (1W / 1M / 2M / 3M / All)
+    // WITHOUT disturbing full-history EMA/ATR/VWAP indicator warmups!
+    const active = sliceSignalRunByLookback(evaluated.active, candles, lookback, scanSettings);
     resultsByTf[tf] = active;
 
     const { winRate, profitFactor, netProfit } = active.metrics;
@@ -334,7 +366,7 @@ export function evaluateSmartMultiTimeframeRadar(
     const avgRr = computeAvgRr(active.signals);
     const recent = evaluateRecentRegime(active.signals);
 
-    // Pure balance-independent R-multiple edge (identical whether balance is $100 or $100,000)
+    // Pure balance-independent R-multiple edge over the selected History Period
     let grossWinR = 0;
     let grossLossR = 0;
     for (const s of active.signals) {
@@ -344,17 +376,18 @@ export function evaluateSmartMultiTimeframeRadar(
     const netR = grossWinR - grossLossR;
     const rPf = grossLossR > 0 ? grossWinR / grossLossR : grossWinR > 0 ? 9.99 : 0;
 
-    // Composite Money-Making Power Score (0–100) — strictly balance-independent
-    // Prioritizes ACTUAL total money-making edge (Net R earned + active trade frequency + PF + live L10 health)
-    // so an active 4H/1H/15M/5M money machine making 3x more profit always beats a slow 1D setup!
+    // Composite Money-Making Power Score (0–100) evaluated strictly inside the selected History Period
     let moneyScore = 0;
-    if (totalTrades >= 10 && netR > 0 && rPf > 1.04) {
-      // 1. Total Money-Making Output (up to 44 pts — linear up to +70R)
-      const totalEarningsPts = Math.max(0, Math.min(44, (netR / 70) * 44));
+    if (totalTrades >= minTradesReq && netR > 0 && rPf > 1.04) {
+      // 1. Total Money-Making Output inside the selected period (up to 44 pts)
+      const totalEarningsPts = Math.max(0, Math.min(44, (netR / netRCap) * 44));
       // 2. Profit Factor Quality (up to 22 pts — capped at 2.4 so tiny-sample outliers can't hijack #1)
       const pfPts = Math.max(0, Math.min(22, ((Math.min(rPf, 2.4) - 1.0) / 1.15) * 22));
-      // 3. Active Trade Velocity (up to 16 pts — rewards 180-350+ active trades, penalizes ultra-slow 1D)
-      const tradeVelocityPts = Math.max(0, Math.min(16, (Math.min(totalTrades, 250) / 250) * 16));
+      // 3. Active Trade Velocity inside the selected period (up to 16 pts)
+      const tradeVelocityPts = Math.max(
+        0,
+        Math.min(16, (Math.min(totalTrades, velocityCap) / velocityCap) * 16)
+      );
       // 4. Recent Last-10 Live Momentum (up to 12 pts)
       const recentPts =
         recent.recentSampleSize >= 3
@@ -362,7 +395,8 @@ export function evaluateSmartMultiTimeframeRadar(
           : 4;
       const activityBonus = TF_ACTIVITY_BONUS[tf];
       const streakPenalty = recent.lossStreak >= 2 ? 14 : recent.lossStreak === 1 ? 4 : 0;
-      const slowDailyPenalty = tf === '1d' && totalTrades < 120 ? 18 : 0;
+      // Only penalize 1D's multi-year calendar mismatch in "All" mode; on 1W/1M/2M/3M all TFs share the exact same calendar window
+      const slowDailyPenalty = lookback === 'all' && tf === '1d' && totalTrades < 120 ? 18 : 0;
 
       moneyScore = Math.max(
         5,
@@ -446,9 +480,12 @@ export function evaluateSmartMultiTimeframeRadar(
   }
 
   rankings.sort((a, b) => {
-    if (b.moneyPowerScore !== a.moneyPowerScore) return b.moneyPowerScore - a.moneyPowerScore;
+    const aPos = a.netProfit > 0 && a.totalTrades > 0 ? 1 : 0;
+    const bPos = b.netProfit > 0 && b.totalTrades > 0 ? 1 : 0;
+    if (bPos !== aPos) return bPos - aPos;
+    if (b.netProfit !== a.netProfit) return b.netProfit - a.netProfit;
     if (b.profitFactor !== a.profitFactor) return b.profitFactor - a.profitFactor;
-    return b.netProfit - a.netProfit;
+    return b.moneyPowerScore - a.moneyPowerScore;
   });
 
   const best = rankings[0];
@@ -474,6 +511,7 @@ export function evaluateSmartMultiTimeframeRadar(
     snapshot: {
       updatedAt: Date.now(),
       rrMode: baseSettings.rrMode,
+      lookback,
       minConfidence: clampedMinConf,
       bestMoneyTimeframe,
       bestMoneyEngineName,

@@ -21,7 +21,7 @@ import {
   SignalRunResult,
   Timeframe,
 } from '../types/strategy';
-import { SignalUserSettings } from '../engine/signalEngine';
+import { isGoldWeekendClosedAt, SignalUserSettings } from '../engine/signalEngine';
 
 interface SignalHeroCardProps {
   activeResult: SignalRunResult;
@@ -699,13 +699,34 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 sm:gap-3">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 sm:gap-2.5">
+          <button
+            type="button"
+            onClick={() =>
+              onChangeSettings({
+                ...settings,
+                skipWeekends: settings.skipWeekends === false ? true : false,
+              })
+            }
+            title="Skip Gold market weekend closure (Fri 17:00 – Sun 18:00 NY)"
+            className={`col-span-2 sm:col-span-1 px-3 sm:px-2.5 py-2.5 sm:py-1 min-h-[42px] sm:min-h-0 rounded-md text-xs sm:text-[11px] font-medium transition-colors whitespace-nowrap ${
+              settings.skipWeekends !== false
+                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                : 'bg-[#151A25] text-slate-400 border border-white/[0.08]'
+            }`}
+          >
+            Skip Weekends: {settings.skipWeekends !== false ? 'ON' : 'OFF'}
+            {settings.skipWeekends !== false && isGoldWeekendClosedAt(Date.now())
+              ? ' · Closed'
+              : ''}
+          </button>
+
           <button
             type="button"
             onClick={() =>
               onChangeSettings({ ...settings, skipNewsSpikes: !settings.skipNewsSpikes })
             }
-            className={`px-3 sm:px-2.5 py-2.5 sm:py-1 min-h-[42px] sm:min-h-0 rounded-md text-xs sm:text-[11px] font-medium transition-colors ${
+            className={`px-3 sm:px-2.5 py-2.5 sm:py-1 min-h-[42px] sm:min-h-0 rounded-md text-xs sm:text-[11px] font-medium transition-colors whitespace-nowrap ${
               settings.skipNewsSpikes
                 ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                 : 'bg-[#151A25] text-slate-400 border border-white/[0.08]'
@@ -719,7 +740,7 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
             onClick={() =>
               onChangeSettings({ ...settings, autoCompound: !settings.autoCompound })
             }
-            className={`px-3 sm:px-2.5 py-2.5 sm:py-1 min-h-[42px] sm:min-h-0 rounded-md text-xs sm:text-[11px] font-medium transition-colors ${
+            className={`px-3 sm:px-2.5 py-2.5 sm:py-1 min-h-[42px] sm:min-h-0 rounded-md text-xs sm:text-[11px] font-medium transition-colors whitespace-nowrap ${
               settings.autoCompound
                 ? 'bg-[#E5B94E]/15 text-[#F5D88B] border border-[#E5B94E]/30'
                 : 'bg-[#151A25] text-slate-400 border border-white/[0.08]'

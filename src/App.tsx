@@ -88,6 +88,7 @@ export default function App() {
     lotSizingMode: 'auto_risk',
     manualLotSize: 0.05,
     skipNewsSpikes: true,
+    skipWeekends: true,
     autoCompound: true,
     engineId: 'auto_best',
     rrMode: 'high_winrate',
@@ -205,6 +206,14 @@ export default function App() {
             ? d.minConfidence
             : 72;
         const nextTf: Timeframe = d.timeframe || '5m';
+        const nextLookback: LookbackWindow =
+          d.lookback === '1w' ||
+          d.lookback === '1m' ||
+          d.lookback === '2m' ||
+          d.lookback === '3m' ||
+          d.lookback === 'all'
+            ? d.lookback
+            : 'all';
         const nextSettings: SignalUserSettings = {
           startingBalance:
             typeof d.startingBalance === 'number' && Number.isFinite(d.startingBalance)
@@ -220,6 +229,7 @@ export default function App() {
               ? d.manualLotSize
               : 0.05,
           skipNewsSpikes: typeof d.skipNewsSpikes === 'boolean' ? d.skipNewsSpikes : true,
+          skipWeekends: typeof d.skipWeekends === 'boolean' ? d.skipWeekends : true,
           autoCompound: typeof d.autoCompound === 'boolean' ? d.autoCompound : true,
           engineId: d.engineId || 'auto_best',
           rrMode: d.rrMode === 'positive_rr' ? 'positive_rr' : 'high_winrate',
@@ -227,6 +237,7 @@ export default function App() {
         setAutoSwitchTimeframe(nextAutoSwitch);
         setMinConfidence(nextMinConf);
         setTimeframe(nextTf);
+        setLookback(nextLookback);
         setSettings(nextSettings);
         lastSyncedSigRef.current = JSON.stringify({
           timeframe: nextTf,
@@ -237,6 +248,8 @@ export default function App() {
           lotSizingMode: nextSettings.lotSizingMode,
           manualLotSize: nextSettings.manualLotSize,
           skipNewsSpikes: nextSettings.skipNewsSpikes,
+          skipWeekends: nextSettings.skipWeekends,
+          lookback: nextLookback,
           autoCompound: nextSettings.autoCompound,
           autoSwitchTimeframe: nextAutoSwitch,
           minConfidence: nextMinConf,
@@ -298,11 +311,15 @@ export default function App() {
       try {
         const params = new URLSearchParams({
           rrMode: settings.rrMode,
+          lookback,
           minConfidence: String(minConfidence),
           lotSizingMode: settings.lotSizingMode ?? 'auto_risk',
           manualLotSize: String(settings.manualLotSize ?? 0.05),
           startingBalance: String(settings.startingBalance),
           riskPercent: String(settings.riskPercent),
+          skipNewsSpikes: settings.skipNewsSpikes ? '1' : '0',
+          skipWeekends: settings.skipWeekends !== false ? '1' : '0',
+          autoCompound: settings.autoCompound ? '1' : '0',
         });
         if (forceRefresh) params.set('refresh', '1');
         const r = await fetch(`/api/smart-radar?${params.toString()}`);
@@ -331,10 +348,14 @@ export default function App() {
     },
     [
       settings.rrMode,
+      lookback,
       settings.lotSizingMode,
       settings.manualLotSize,
       settings.startingBalance,
       settings.riskPercent,
+      settings.skipNewsSpikes,
+      settings.skipWeekends,
+      settings.autoCompound,
       minConfidence,
     ]
   );
@@ -556,6 +577,8 @@ export default function App() {
           autoSwitchTimeframe,
           minConfidence,
           skipNewsSpikes: settings.skipNewsSpikes,
+          skipWeekends: settings.skipWeekends !== false,
+          lookback,
           autoCompound: settings.autoCompound,
           notifyNewSignal: tgForm.notifyNewSignal,
           notifyOutcome: tgForm.notifyOutcome,
@@ -712,6 +735,8 @@ export default function App() {
     autoSwitchTimeframe,
     minConfidence,
     skipNewsSpikes: settings.skipNewsSpikes,
+    skipWeekends: settings.skipWeekends !== false,
+    lookback,
     autoCompound: settings.autoCompound,
     ...(typeof armed === 'boolean' ? { armed } : {}),
   });
@@ -908,6 +933,8 @@ export default function App() {
       lotSizingMode: settings.lotSizingMode ?? 'auto_risk',
       manualLotSize: settings.manualLotSize ?? 0.05,
       skipNewsSpikes: settings.skipNewsSpikes,
+      skipWeekends: settings.skipWeekends !== false,
+      lookback,
       autoCompound: settings.autoCompound,
       autoSwitchTimeframe,
       minConfidence,
@@ -961,6 +988,8 @@ export default function App() {
     settings.lotSizingMode,
     settings.manualLotSize,
     settings.skipNewsSpikes,
+    settings.skipWeekends,
+    lookback,
     settings.autoCompound,
     autoSwitchTimeframe,
     minConfidence,
@@ -1136,6 +1165,7 @@ export default function App() {
             <SmartTimeframeRadar
               radar={smartRadar}
               isLoading={isScanningRadar}
+              lookback={lookback}
               autoSwitchEnabled={autoSwitchTimeframe}
               onToggleAutoSwitch={handleToggleAutoSwitch}
               minConfidence={minConfidence}

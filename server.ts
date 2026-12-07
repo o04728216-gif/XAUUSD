@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import {
   evaluateAllSignalEngines,
+  isGoldWeekendClosedAt,
   LockedLiveExit,
   SIGNAL_STRATEGIES,
   SignalUserSettings,
@@ -17,6 +18,7 @@ import {
 import type {
   Candle,
   ConcreteEngineId,
+  LookbackWindow,
   RrMode,
   SignalEngineId,
   SignalRecord,
@@ -30,6 +32,7 @@ const __dirname = path.dirname(__filename);
 const TELEGRAM_TOKEN_RE = /^\d{6,15}:[A-Za-z0-9_-]{20,64}$/;
 const TELEGRAM_CHAT_ID_RE = /^(-?\d{5,20}|@[A-Za-z][A-Za-z0-9_]{3,31})$/;
 const VALID_ENGINE_IDS = new Set<string>(['auto_best', ...SIGNAL_STRATEGIES.map((s) => s.id)]);
+const VALID_LOOKBACKS = new Set<LookbackWindow>(['1w', '1m', '2m', '3m', 'all']);
 const telegramRateMap = new Map<string, number[]>();
 
 function isRateLimited(key: string, maxPerMin = 24): boolean {
@@ -652,6 +655,8 @@ interface ServerWorkerState {
   autoSwitchTimeframe: boolean;
   minConfidence: number;
   skipNewsSpikes: boolean;
+  skipWeekends: boolean;
+  lookback: LookbackWindow;
   autoCompound: boolean;
   notifyNewSignal: boolean;
   notifyOutcome: boolean;
@@ -780,6 +785,9 @@ function createInitialServerWorker(): ServerWorkerState {
     autoSwitchTimeframe,
     minConfidence,
     skipNewsSpikes: typeof saved?.skipNewsSpikes === 'boolean' ? saved.skipNewsSpikes : true,
+    skipWeekends: typeof saved?.skipWeekends === 'boolean' ? saved.skipWeekends : true,
+    lookback:
+      saved?.lookback && VALID_LOOKBACKS.has(saved.lookback) ? saved.lookback : 'all',
     autoCompound: typeof saved?.autoCompound === 'boolean' ? saved.autoCompound : true,
     notifyNewSignal: typeof saved?.notifyNewSignal === 'boolean' ? saved.notifyNewSignal : true,
     notifyOutcome: typeof saved?.notifyOutcome === 'boolean' ? saved.notifyOutcome : true,
@@ -820,6 +828,8 @@ function persistTelegramWorkerState(): void {
     autoSwitchTimeframe: serverWorker.autoSwitchTimeframe,
     minConfidence: serverWorker.minConfidence,
     skipNewsSpikes: serverWorker.skipNewsSpikes,
+    skipWeekends: serverWorker.skipWeekends,
+    lookback: serverWorker.lookback,
     autoCompound: serverWorker.autoCompound,
     notifyNewSignal: serverWorker.notifyNewSignal,
     notifyOutcome: serverWorker.notifyOutcome,
@@ -1023,12 +1033,20 @@ async function runServerWorkerTick(): Promise<void> {
   }
   try {
     const now = Date.now();
+    // Skip live weekend trading & alerts while XAU/USD Gold market is closed (Fri 17:00 – Sun 18:00 NY)
+    if (serverWorker.skipWeekends && isGoldWeekendClosedAt(now)) {
+      serverWorker.lastCheckedAt = now;
+      serverWorker.lastError = null;
+      return;
+    }
+
     const workerSettings: SignalUserSettings = {
       startingBalance: serverWorker.startingBalance,
       riskPercent: serverWorker.riskPercent,
       lotSizingMode: serverWorker.lotSizingMode,
       manualLotSize: serverWorker.manualLotSize,
       skipNewsSpikes: serverWorker.skipNewsSpikes,
+      skipWeekends: serverWorker.skipWeekends,
       autoCompound: serverWorker.autoCompound,
       engineId: serverWorker.engineId,
       rrMode: serverWorker.rrMode,
@@ -1075,7 +1093,8 @@ async function runServerWorkerTick(): Promise<void> {
         candlesByTf,
         workerSettings,
         serverWorker.minConfidence,
-        serverWorker.liveLockedExits
+        serverWorker.liveLockedExits,
+        serverWorker.lookback
       );
       serverWorker.smartRadar = bundle.snapshot;
       serverWorker.lastCheckedAt = now;
@@ -1407,6 +1426,8 @@ function getPublicWorkerStatus() {
     lotSizingMode: serverWorker.lotSizingMode,
     manualLotSize: serverWorker.manualLotSize,
     skipNewsSpikes: serverWorker.skipNewsSpikes,
+    skipWeekends: serverWorker.skipWeekends,
+    lookback: serverWorker.lookback,
     autoCompound: serverWorker.autoCompound,
     autoSwitchTimeframe: serverWorker.autoSwitchTimeframe,
     minConfidence: serverWorker.minConfidence,
@@ -1431,6 +1452,8 @@ function getFullAutoTraderResponse() {
     lotSizingMode: serverWorker.lotSizingMode,
     manualLotSize: serverWorker.manualLotSize,
     skipNewsSpikes: serverWorker.skipNewsSpikes,
+    skipWeekends: serverWorker.skipWeekends,
+    lookback: serverWorker.lookback,
     autoCompound: serverWorker.autoCompound,
     autoSwitchTimeframe: serverWorker.autoSwitchTimeframe,
     minConfidence: serverWorker.minConfidence,
@@ -1528,6 +1551,19 @@ async function startServer() {
     if (typeof body.skipNewsSpikes === 'boolean' && body.skipNewsSpikes !== serverWorker.skipNewsSpikes) {
       serverWorker.skipNewsSpikes = body.skipNewsSpikes;
       strategyContextChanged = true;
+      anyChanged = true;
+    }
+    if (typeof body.skipWeekends === 'boolean' && body.skipWeekends !== serverWorker.skipWeekends) {
+      serverWorker.skipWeekends = body.skipWeekends;
+      strategyContextChanged = true;
+      anyChanged = true;
+    }
+    if (
+      typeof body.lookback === 'string' &&
+      VALID_LOOKBACKS.has(body.lookback as LookbackWindow) &&
+      body.lookback !== serverWorker.lookback
+    ) {
+      serverWorker.lookback = body.lookback as LookbackWindow;
       anyChanged = true;
     }
     if (typeof body.autoCompound === 'boolean' && body.autoCompound !== serverWorker.autoCompound) {
@@ -1668,6 +1704,12 @@ async function startServer() {
     }
     if (typeof body.skipNewsSpikes === 'boolean') {
       serverWorker.skipNewsSpikes = body.skipNewsSpikes;
+    }
+    if (typeof body.skipWeekends === 'boolean') {
+      serverWorker.skipWeekends = body.skipWeekends;
+    }
+    if (typeof body.lookback === 'string' && VALID_LOOKBACKS.has(body.lookback as LookbackWindow)) {
+      serverWorker.lookback = body.lookback as LookbackWindow;
     }
     if (typeof body.autoCompound === 'boolean') {
       serverWorker.autoCompound = body.autoCompound;
@@ -1955,6 +1997,12 @@ async function startServer() {
     if (typeof body.skipNewsSpikes === 'boolean') {
       serverWorker.skipNewsSpikes = body.skipNewsSpikes;
     }
+    if (typeof body.skipWeekends === 'boolean') {
+      serverWorker.skipWeekends = body.skipWeekends;
+    }
+    if (typeof body.lookback === 'string' && VALID_LOOKBACKS.has(body.lookback as LookbackWindow)) {
+      serverWorker.lookback = body.lookback as LookbackWindow;
+    }
     if (typeof body.autoCompound === 'boolean') {
       serverWorker.autoCompound = body.autoCompound;
     }
@@ -2121,6 +2169,8 @@ async function startServer() {
 
   app.get('/api/smart-radar', async (req, res) => {
     const rrMode: RrMode = req.query.rrMode === 'positive_rr' ? 'positive_rr' : 'high_winrate';
+    const rawLookback = String(req.query.lookback ?? serverWorker.lookback).toLowerCase() as LookbackWindow;
+    const lookback: LookbackWindow = VALID_LOOKBACKS.has(rawLookback) ? rawLookback : 'all';
     const rawConf = Number(req.query.minConfidence);
     const minConfidence = Number.isFinite(rawConf)
       ? Math.max(55, Math.min(92, Math.round(rawConf)))
@@ -2139,9 +2189,21 @@ async function startServer() {
     const riskPercent = Number.isFinite(rawRisk)
       ? Math.max(0.5, Math.min(10, rawRisk))
       : serverWorker.riskPercent;
+    const skipNewsSpikes =
+      req.query.skipNewsSpikes !== undefined
+        ? req.query.skipNewsSpikes !== '0' && req.query.skipNewsSpikes !== 'false'
+        : serverWorker.skipNewsSpikes;
+    const skipWeekends =
+      req.query.skipWeekends !== undefined
+        ? req.query.skipWeekends !== '0' && req.query.skipWeekends !== 'false'
+        : serverWorker.skipWeekends;
+    const autoCompound =
+      req.query.autoCompound !== undefined
+        ? req.query.autoCompound !== '0' && req.query.autoCompound !== 'false'
+        : serverWorker.autoCompound;
     const forceRefresh = req.query.refresh === '1';
 
-    const cacheKey = `${rrMode}_${minConfidence}_${lotSizingMode}_${manualLotSize}_${startingBalance}_${riskPercent}`;
+    const cacheKey = `${rrMode}_${lookback}_${minConfidence}_${lotSizingMode}_${manualLotSize}_${startingBalance}_${riskPercent}_${skipNewsSpikes ? 1 : 0}_${skipWeekends ? 1 : 0}_${autoCompound ? 1 : 0}`;
     const cached = smartRadarCache.get(cacheKey);
     if (!forceRefresh && cached && Date.now() - cached.fetchedAt < 12_000) {
       return res.json({
@@ -2158,8 +2220,9 @@ async function startServer() {
         riskPercent,
         lotSizingMode,
         manualLotSize,
-        skipNewsSpikes: true,
-        autoCompound: true,
+        skipNewsSpikes,
+        skipWeekends,
+        autoCompound,
         engineId: 'auto_best',
         rrMode,
       };
@@ -2167,7 +2230,8 @@ async function startServer() {
         candlesByTf,
         scanSettings,
         minConfidence,
-        serverWorker.liveLockedExits
+        serverWorker.liveLockedExits,
+        lookback
       );
       smartRadarCache.set(cacheKey, { fetchedAt: Date.now(), snapshot: bundle.snapshot });
       return res.json({

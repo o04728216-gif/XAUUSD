@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { RrMode, SignalEngineId, Timeframe } from '../types/strategy.ts';
+import type { LookbackWindow, RrMode, SignalEngineId, Timeframe } from '../types/strategy.ts';
 
 export interface PersistedExnessConfig {
   server: string;
@@ -33,6 +33,8 @@ export interface PersistedTelegramConfig {
   autoSwitchTimeframe?: boolean;
   minConfidence?: number;
   skipNewsSpikes: boolean;
+  skipWeekends?: boolean;
+  lookback?: LookbackWindow;
   autoCompound: boolean;
   notifyNewSignal: boolean;
   notifyOutcome: boolean;

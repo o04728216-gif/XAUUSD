@@ -13,6 +13,7 @@ import {
   SignalRunResult,
   SignalStrategyDef,
   Timeframe,
+  Weekday,
 } from '../types/strategy';
 
 export interface SignalUserSettings {
@@ -21,9 +22,39 @@ export interface SignalUserSettings {
   lotSizingMode?: 'auto_risk' | 'manual_lot';
   manualLotSize?: number;
   skipNewsSpikes: boolean;
+  skipWeekends?: boolean;
   autoCompound: boolean;
   engineId: SignalEngineId;
   rrMode: RrMode;
+}
+
+const NY_WEEKEND_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  weekday: 'short',
+  hour: '2-digit',
+  hourCycle: 'h23',
+});
+
+/**
+ * Global Forex Spot Gold (XAU/USD) market weekend closure window:
+ * Friday 17:00 New York (EST/EDT) through Sunday 18:00 New York (EST/EDT).
+ */
+export function isGoldWeekendClosed(weekday: Weekday, nyHour: number): boolean {
+  if (weekday === 'Sat') return true;
+  if (weekday === 'Fri' && nyHour >= 17) return true;
+  if (weekday === 'Sun' && nyHour < 18) return true;
+  return false;
+}
+
+export function isGoldWeekendClosedAt(timestampMs: number): boolean {
+  const parts = NY_WEEKEND_FMT.formatToParts(new Date(timestampMs));
+  let weekday: Weekday = 'Mon';
+  let nyHour = 0;
+  for (const p of parts) {
+    if (p.type === 'weekday') weekday = p.value.slice(0, 3) as Weekday;
+    if (p.type === 'hour') nyHour = parseInt(p.value, 10) % 24;
+  }
+  return isGoldWeekendClosed(weekday, nyHour);
 }
 
 // EVERY strategy strictly enforces POSITIVE Risk:Reward (TP > SL, >= 1.06:1 ALWAYS — never negative R:R!)
@@ -462,6 +493,17 @@ export function runSingleSignalEngine(
 
       const blockedNews = isIntraday && sind.newsBlocked;
       const blockedVol = sind.volatilityBlocked;
+      const skipWeekendsEnabled = settings.skipWeekends !== false;
+      const blockedWeekend =
+        skipWeekendsEnabled &&
+        (isIntraday
+          ? isGoldWeekendClosed(c.weekday, c.nyHour) || isGoldWeekendClosed(sc.weekday, sc.nyHour)
+          : c.weekday === 'Sat' || c.weekday === 'Sun');
+
+      if (blockedWeekend) {
+        // Gold Forex market is closed over the weekend (Fri 17:00 – Sun 18:00 NY)
+        continue;
+      }
 
       let dir: 'BUY' | 'SELL' | null = null;
       const reasons: string[] = [];
@@ -1509,6 +1551,8 @@ export function sliceSignalRunByLookback(
   let grossWin = 0;
   let grossLoss = 0;
 
+  const spreadCostPerOz = 0.06;
+
   for (const orig of windowRawSignals) {
     const slDist = Math.abs(orig.entryPrice - orig.initialSlPrice);
     const pos = sizeForSlDist(slDist, equity);
@@ -1516,7 +1560,7 @@ export function sliceSignalRunByLookback(
       orig.direction === 'BUY'
         ? orig.exitPrice - orig.entryPrice
         : orig.entryPrice - orig.exitPrice;
-    const pnlDollars = priceDelta * pos.oz;
+    const pnlDollars = priceDelta * pos.oz - spreadCostPerOz * pos.oz;
     const equityBefore = equity;
     equity = equity + pnlDollars;
 
@@ -1541,6 +1585,7 @@ export function sliceSignalRunByLookback(
       standardLots: pos.lots,
       riskDollars: Number(pos.riskDollars.toFixed(2)),
       pnlDollars: Number(pnlDollars.toFixed(2)),
+      rMultiple: pos.riskDollars > 0 ? Number((pnlDollars / pos.riskDollars).toFixed(2)) : 0,
       equityBefore: Number(equityBefore.toFixed(2)),
       equityAfter: Number(equity.toFixed(2)),
     });
@@ -1562,7 +1607,7 @@ export function sliceSignalRunByLookback(
       orig.direction === 'BUY'
         ? orig.exitPrice - orig.entryPrice
         : orig.entryPrice - orig.exitPrice;
-    const pnlDollars = priceDelta * pos.oz;
+    const pnlDollars = priceDelta * pos.oz - spreadCostPerOz * pos.oz;
     activeSignal = {
       ...orig,
       id: seqId,
@@ -1570,6 +1615,7 @@ export function sliceSignalRunByLookback(
       standardLots: pos.lots,
       riskDollars: Number(pos.riskDollars.toFixed(2)),
       pnlDollars: Number(pnlDollars.toFixed(2)),
+      rMultiple: pos.riskDollars > 0 ? Number((pnlDollars / pos.riskDollars).toFixed(2)) : 0,
       equityBefore: Number(equity.toFixed(2)),
       equityAfter: Number((equity + pnlDollars).toFixed(2)),
     };
