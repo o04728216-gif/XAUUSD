@@ -38,6 +38,7 @@ export interface PersistedTelegramConfig {
   autoCompound: boolean;
   notifyNewSignal: boolean;
   notifyOutcome: boolean;
+  releaseHash?: string;
 }
 
 export interface EncryptedVaultData {

@@ -8,7 +8,6 @@ import type {
 } from '../types/strategy.ts';
 import {
   evaluateAllSignalEngines,
-  sliceSignalRunByLookback,
   type LockedLiveExit,
   type SignalUserSettings,
 } from './signalEngine.ts';
@@ -355,10 +354,9 @@ export function evaluateSmartMultiTimeframeRadar(
 
     const evaluated = evaluateAllSignalEngines(candles, scanSettings, tf, {
       liveLockedExits,
+      lookback,
     });
-    // Slice each timeframe strictly to the selected History Period (1W / 1M / 2M / 3M / All)
-    // WITHOUT disturbing full-history EMA/ATR/VWAP indicator warmups!
-    const active = sliceSignalRunByLookback(evaluated.active, candles, lookback, scanSettings);
+    const active = evaluated.active;
     resultsByTf[tf] = active;
 
     const { winRate, profitFactor, netProfit } = active.metrics;

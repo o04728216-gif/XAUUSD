@@ -1259,14 +1259,16 @@ export function evaluateAllSignalEngines(
   options?: {
     lockedAutoEngineId?: ConcreteEngineId | null;
     liveLockedExits?: Record<string, LockedLiveExit>;
+    lookback?: LookbackWindow;
   }
 ): {
   active: SignalRunResult;
   winningRanked: SignalRunResult[];
   allEvaluatedCount: number;
 } {
+  const lookback: LookbackWindow = options?.lookback ?? 'all';
   const sharedIndicators = computeGoldIndicators(candles, settings.skipNewsSpikes);
-  const allResults = SIGNAL_STRATEGIES.map((def) =>
+  const fullResults = SIGNAL_STRATEGIES.map((def) =>
     runSingleSignalEngine(
       candles,
       def,
@@ -1277,107 +1279,40 @@ export function evaluateAllSignalEngines(
     )
   );
 
-  const isExtendedMode = settings.rrMode === 'positive_rr';
+  // Slice EVERY strategy cleanly to the selected History Period (1W/1M/2M/3M/All) AFTER full-history
+  // indicator warmups so the #1 highest money-making strategy for THAT period is always ranked #1 & auto-active!
+  const allResults =
+    lookback === 'all'
+      ? fullResults
+      : fullResults.map((r) => sliceSignalRunByLookback(r, candles, lookback, settings));
 
-  const isCompoundingRisk = settings.autoCompound && settings.lotSizingMode !== 'manual_lot';
-  const riskFrac = Math.min(0.1, Math.max(0.005, settings.riskPercent / 100));
-
-  // Balance-independent R-multiple & geometric log-growth metrics so strategy rankings NEVER flip when Starting Balance changes
-  // and compounded equity NEVER picks a high-variance strategy that loses to volatility drag.
-  const getREdge = (r: SignalRunResult) => {
-    let grossWinR = 0;
-    let grossLossR = 0;
-    let logGrowth = 0;
-    for (const s of r.signals) {
-      if (s.rMultiple > 0) grossWinR += s.rMultiple;
-      else if (s.rMultiple < 0) grossLossR += Math.abs(s.rMultiple);
-      logGrowth += Math.log(Math.max(0.05, 1 + riskFrac * s.rMultiple));
-    }
-    const netR = grossWinR - grossLossR;
-    const rPf = grossLossR > 0 ? grossWinR / grossLossR : grossWinR > 0 ? 9.99 : 0;
-    const isCompoundedPositive = !isCompoundingRisk || logGrowth > 0.02;
-    return { netR, rPf, logGrowth, isCompoundedPositive };
-  };
-
-  const score = (r: SignalRunResult) => {
-    const { netR, rPf, logGrowth } = getREdge(r);
-    const trades = r.metrics.totalSignals;
-    // Reward actual compounded growth (logGrowth) + total net R-multiples + active trade frequency (150-320+ trades) + PF + WR
-    const logScore = isCompoundingRisk ? Math.min(Math.max(logGrowth, -2), 8) * 75 : 0;
-    const netRScore = Math.min(Math.max(netR, -30), 140) * (isCompoundingRisk ? 2.6 : 4.2);
-    const pfScore = Math.min(rPf, 2.6) * 32;
-    const wrScore = r.metrics.winRate * (isExtendedMode ? 1.1 : 2.0);
-    const volumeBonus = Math.min(trades, 320) * 0.16;
-    // Penalize ultra-rare < 50 trade setups so active 150-400+ trade money-makers lead #1 Auto-Best
-    const rarePenalty = trades < 50 ? (50 - trades) * 1.2 : 0;
-    return logScore + netRScore + pfScore + wrScore + volumeBonus - rarePenalty;
-  };
-
+  // Rank strictly by actual Money Made (netProfit) inside the selected History Period,
+  // with Profit Factor and Win Rate as tie-breakers — so the highest-earning strategy is ALWAYS #1!
   const sortedAll = [...allResults].sort((a, b) => {
-    const aEdge = getREdge(a);
-    const bEdge = getREdge(b);
-    const aProfitable = aEdge.netR > 0 && aEdge.rPf >= 1.03 && aEdge.isCompoundedPositive ? 1 : 0;
-    const bProfitable = bEdge.netR > 0 && bEdge.rPf >= 1.03 && bEdge.isCompoundedPositive ? 1 : 0;
+    const aProfitable = a.metrics.netProfit > 0 && a.metrics.totalSignals > 0 ? 1 : 0;
+    const bProfitable = b.metrics.netProfit > 0 && b.metrics.totalSignals > 0 ? 1 : 0;
     if (aProfitable !== bProfitable) return bProfitable - aProfitable;
 
-    // Prioritize proven active profitable engines (>= 80 trades & netR >= 12R & positive compounded growth)
-    const aActiveMoney =
-      aEdge.netR >= 12 && aEdge.rPf >= 1.08 && aEdge.isCompoundedPositive && a.metrics.totalSignals >= 80
-        ? 1
-        : 0;
-    const bActiveMoney =
-      bEdge.netR >= 12 && bEdge.rPf >= 1.08 && bEdge.isCompoundedPositive && b.metrics.totalSignals >= 80
-        ? 1
-        : 0;
-    if (aActiveMoney !== bActiveMoney) return bActiveMoney - aActiveMoney;
-
-    return score(b) - score(a);
+    if (b.metrics.netProfit !== a.metrics.netProfit) {
+      return b.metrics.netProfit - a.metrics.netProfit;
+    }
+    if (b.metrics.profitFactor !== a.metrics.profitFactor) {
+      return b.metrics.profitFactor - a.metrics.profitFactor;
+    }
+    return b.metrics.winRate - a.metrics.winRate;
   });
 
-  let winningRanked: SignalRunResult[];
-  if (isExtendedMode) {
-    const strongExtended = sortedAll.filter((r) => {
-      const e = getREdge(r);
-      return e.netR > 0 && e.rPf >= 1.05 && e.isCompoundedPositive && r.metrics.totalSignals >= 12;
-    });
-    const anyPositive = sortedAll.filter((r) => {
-      const e = getREdge(r);
-      return e.netR > 0 && e.isCompoundedPositive;
-    });
-    const fallbackPositive = sortedAll.filter((r) => getREdge(r).netR > 0);
-    winningRanked =
-      strongExtended.length > 0
-        ? strongExtended
-        : anyPositive.length > 0
-          ? anyPositive
-          : fallbackPositive.length > 0
-            ? fallbackPositive
-            : [sortedAll[0]];
-  } else {
-    const strongActive = sortedAll.filter((r) => {
-      const e = getREdge(r);
-      return e.netR > 0 && e.rPf >= 1.05 && e.isCompoundedPositive && r.metrics.totalSignals >= 12;
-    });
-    const anyPositive = sortedAll.filter((r) => {
-      const e = getREdge(r);
-      return e.netR > 0 && e.isCompoundedPositive;
-    });
-    const fallbackPositive = sortedAll.filter((r) => getREdge(r).netR > 0);
-    winningRanked =
-      strongActive.length > 0
-        ? strongActive
-        : anyPositive.length > 0
-          ? anyPositive
-          : fallbackPositive.length > 0
-            ? fallbackPositive
-            : [sortedAll[0]];
-  }
+  // Hide any strategy that lost money or had zero profit inside the selected History Period
+  const strictlyWinning = sortedAll.filter(
+    (r) => r.metrics.netProfit > 0 && r.metrics.totalSignals > 0
+  );
+  const winningRanked = strictlyWinning.length > 0 ? strictlyWinning : [sortedAll[0]];
 
   let active: SignalRunResult;
   if (settings.engineId === 'auto_best') {
-    // Keep locked auto-best engine frozen for this timeframe + mode so live trades NEVER flip strategies!
+    // Keep locked auto-best engine frozen for this (timeframe, rrMode, lookback) so live ticks NEVER flip mid-trade!
     const lockedMatch = options?.lockedAutoEngineId
-      ? allResults.find((r) => r.engineId === options.lockedAutoEngineId)
+      ? winningRanked.find((r) => r.engineId === options.lockedAutoEngineId)
       : undefined;
     active = lockedMatch ?? winningRanked[0];
   } else {

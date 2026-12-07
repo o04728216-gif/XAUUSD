@@ -91,7 +91,7 @@ export const StrategyCompareView: React.FC<StrategyCompareViewProps> = ({
             Verified Winning Gold Strategies ({marketInfo.timeframe.toUpperCase()})
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Ranked strictly by overall all-time Win Rate &amp; total money made across {topEngine?.metrics.historySpanLabel ?? 'full history'} ({filteredOutCount} underperforming {filteredOutCount === 1 ? 'model' : 'models'} automatically hidden).
+            Ranked strictly by highest verified profit made across {topEngine?.metrics.historySpanLabel ?? 'selected period'} ({filteredOutCount} underperforming {filteredOutCount === 1 ? 'model' : 'models'} automatically hidden).
           </p>
         </div>
 

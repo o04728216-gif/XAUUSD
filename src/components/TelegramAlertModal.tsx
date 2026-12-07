@@ -36,6 +36,7 @@ export interface ServerWorkerStatus {
   lastCheckedAt: number | null;
   lastPrice: number | null;
   lastError: string | null;
+  releaseHash?: string;
   logs: TelegramDeliveryLog[];
 }
 

@@ -23,7 +23,6 @@ import {
   evaluateAllSignalEngines,
   LockedLiveExit,
   SignalUserSettings,
-  sliceSignalRunByLookback,
 } from './engine/signalEngine';
 import type { SmartRadarSnapshot } from './engine/smartScanner';
 import {
@@ -184,13 +183,24 @@ export default function App() {
   const hydratedTgRef = useRef(false);
   const hydratedExnessRef = useRef(false);
   const lastSyncedSigRef = useRef<string>('');
+  const knownReleaseHashRef = useRef<string>('');
   const [dashboardHydrated, setDashboardHydrated] = useState(false);
 
   const refreshWorkerStatus = useCallback(async () => {
     try {
-      const r = await fetch('/api/telegram/status');
+      const r = await fetch('/api/telegram/status', { cache: 'no-store' });
       if (!r.ok) return;
       const d = (await r.json()) as ServerWorkerStatus;
+      if (d.releaseHash) {
+        if (!knownReleaseHashRef.current) {
+          knownReleaseHashRef.current = d.releaseHash;
+        } else if (knownReleaseHashRef.current !== d.releaseHash) {
+          // A new Coolify / Railpack deploy just went live — reload to load the exact new UI & strategies!
+          knownReleaseHashRef.current = d.releaseHash;
+          window.location.reload();
+          return;
+        }
+      }
       setWorkerStatus(d);
       if (!hydratedTgRef.current) {
         hydratedTgRef.current = true;
@@ -503,50 +513,37 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [timeframe, loadLiveCandles]);
 
-  const lockKey = `${timeframe}_${settings.rrMode}`;
+  const lockKey = `${timeframe}_${settings.rrMode}_${lookback}_${settings.autoCompound ? 1 : 0}_${settings.skipNewsSpikes ? 1 : 0}_${settings.skipWeekends !== false ? 1 : 0}`;
   const isCurrentTfLive =
     marketInfo.isLive && marketInfo.timeframe === timeframe && candles.length >= 200;
   const lockedAutoId = isCurrentTfLive ? lockedAutoEnginesRef.current[lockKey] ?? null : null;
 
   const {
-    active: fullActiveResult,
-    winningRanked: fullWinningRanked,
+    active: activeResult,
+    winningRanked,
     allEvaluatedCount,
   } = useMemo(
     () =>
       evaluateAllSignalEngines(candles, settings, timeframe, {
         lockedAutoEngineId: lockedAutoId,
         liveLockedExits: liveLockedExitsRef.current,
+        lookback,
       }),
-    [candles, settings, timeframe, lockedAutoId]
+    [candles, settings, timeframe, lockedAutoId, lookback]
   );
 
-  // Slice results cleanly by selected lookback window (1W / 1M / 2M / 3M / All) with exact equity re-simulation
-  const activeResult = useMemo(
-    () => sliceSignalRunByLookback(fullActiveResult, candles, lookback, settings),
-    [fullActiveResult, candles, lookback, settings]
-  );
-
-  const winningRanked = useMemo(
-    () =>
-      lookback === 'all'
-        ? fullWinningRanked
-        : fullWinningRanked.map((r) => sliceSignalRunByLookback(r, candles, lookback, settings)),
-    [fullWinningRanked, candles, lookback, settings]
-  );
-
-  // Lock the #1 Auto-Best engine for this (timeframe, rrMode) ONLY once THIS exact timeframe's live candles have loaded,
+  // Lock the #1 Auto-Best engine for this (timeframe, rrMode, lookback) ONLY once THIS exact timeframe's live candles have loaded,
   // and latch any real-time forming-bar TP/SL touch permanently so it can NEVER flip!
   useEffect(() => {
     if (isCurrentTfLive && settings.engineId === 'auto_best' && !lockedAutoEnginesRef.current[lockKey]) {
-      lockedAutoEnginesRef.current[lockKey] = fullActiveResult.engineId;
+      lockedAutoEnginesRef.current[lockKey] = activeResult.engineId;
     }
 
     const lastBarIdx = candles.length - 1;
     if (isCurrentTfLive && lastBarIdx > 0) {
-      const latestClosed = fullActiveResult.signals[fullActiveResult.signals.length - 1];
+      const latestClosed = activeResult.signals[activeResult.signals.length - 1];
       if (latestClosed && latestClosed.exitBar === lastBarIdx && latestClosed.outcome !== 'OPEN') {
-        const tradeKey = `${fullActiveResult.engineId}_${settings.rrMode}_${timeframe}_${latestClosed.entryTime}`;
+        const tradeKey = `${activeResult.engineId}_${settings.rrMode}_${timeframe}_${latestClosed.entryTime}`;
         if (!liveLockedExitsRef.current[tradeKey]) {
           liveLockedExitsRef.current[tradeKey] = {
             outcome: latestClosed.outcome,
@@ -556,7 +553,7 @@ export default function App() {
         }
       }
     }
-  }, [isCurrentTfLive, settings.engineId, settings.rrMode, timeframe, lockKey, fullActiveResult, candles.length]);
+  }, [isCurrentTfLive, settings.engineId, settings.rrMode, timeframe, lockKey, activeResult, candles.length]);
 
   const handleStartOrUpdateWorker = async (): Promise<{ ok: boolean; error?: string }> => {
     try {

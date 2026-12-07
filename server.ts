@@ -1,5 +1,7 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
@@ -28,6 +30,34 @@ import { loadVault, saveTelegramVault } from './src/server/persistentConfig.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+/**
+ * Deterministic fingerprint of the deployed platform & strategy code.
+ * Changes automatically on every new GitHub push / Coolify deploy so the entire
+ * website & winning strategies update cleanly while preserving Exness + Telegram 24/7 connections.
+ */
+function computePlatformReleaseHash(): string {
+  const hash = crypto.createHash('sha256');
+  const trackedFiles = [
+    path.resolve(__dirname, 'src/engine/signalEngine.ts'),
+    path.resolve(__dirname, 'src/engine/smartScanner.ts'),
+    path.resolve(__dirname, 'src/App.tsx'),
+    path.resolve(__dirname, 'dist/index.html'),
+  ];
+  for (const filePath of trackedFiles) {
+    try {
+      if (fs.existsSync(filePath)) {
+        hash.update(filePath);
+        hash.update(fs.readFileSync(filePath));
+      }
+    } catch {
+      // Ignore unreadable optional files (e.g. dist/index.html in dev mode)
+    }
+  }
+  return hash.digest('hex').slice(0, 16);
+}
+
+const PLATFORM_RELEASE_HASH = computePlatformReleaseHash();
 
 const TELEGRAM_TOKEN_RE = /^\d{6,15}:[A-Za-z0-9_-]{20,64}$/;
 const TELEGRAM_CHAT_ID_RE = /^(-?\d{5,20}|@[A-Za-z][A-Za-z0-9_]{3,31})$/;
@@ -706,6 +736,12 @@ function parseEnvEngineId(): SignalEngineId {
 function createInitialServerWorker(): ServerWorkerState {
   const saved = loadVault().telegram;
 
+  // Detect a fresh code deploy (different releaseHash than what was last persisted on disk).
+  // On a new deploy: KEEP Exness connection + Telegram 24/7 credentials/enabled state 100% intact,
+  // and refresh ALL platform/strategy defaults to the exact newly deployed code!
+  const isNewDeploy = Boolean(saved && saved.releaseHash !== PLATFORM_RELEASE_HASH);
+  const strategySaved = isNewDeploy ? undefined : saved;
+
   let botToken =
     typeof saved?.botToken === 'string' && TELEGRAM_TOKEN_RE.test(saved.botToken.trim())
       ? saved.botToken.trim()
@@ -721,7 +757,10 @@ function createInitialServerWorker(): ServerWorkerState {
   if (envToken && TELEGRAM_TOKEN_RE.test(envToken)) botToken = envToken;
   if (envChat && TELEGRAM_CHAT_ID_RE.test(envChat)) chatId = envChat;
 
-  const savedTf = saved?.timeframe && ALLOWED_TIMEFRAMES.has(saved.timeframe) ? saved.timeframe : null;
+  const savedTf =
+    strategySaved?.timeframe && ALLOWED_TIMEFRAMES.has(strategySaved.timeframe)
+      ? strategySaved.timeframe
+      : null;
   const envTfRaw = (process.env.ALERT_TIMEFRAME ?? '').trim().toLowerCase() as Timeframe;
   const timeframe: Timeframe =
     envTfRaw && ALLOWED_TIMEFRAMES.has(envTfRaw) ? envTfRaw : savedTf ?? parseEnvTimeframe();
@@ -730,48 +769,49 @@ function createInitialServerWorker(): ServerWorkerState {
   const rrMode: RrMode =
     envRrRaw === 'positive_rr' || envRrRaw === 'high_winrate'
       ? envRrRaw
-      : saved?.rrMode === 'positive_rr' || saved?.rrMode === 'high_winrate'
-        ? saved.rrMode
+      : strategySaved?.rrMode === 'positive_rr' || strategySaved?.rrMode === 'high_winrate'
+        ? strategySaved.rrMode
         : parseEnvRrMode();
 
   const envEngRaw = (process.env.ALERT_ENGINE_ID ?? '').trim();
   const engineId: SignalEngineId =
     envEngRaw && VALID_ENGINE_IDS.has(envEngRaw)
       ? (envEngRaw as SignalEngineId)
-      : saved?.engineId && VALID_ENGINE_IDS.has(saved.engineId)
-        ? saved.engineId
+      : strategySaved?.engineId && VALID_ENGINE_IDS.has(strategySaved.engineId)
+        ? strategySaved.engineId
         : parseEnvEngineId();
 
   const startingBalance =
-    typeof saved?.startingBalance === 'number' && Number.isFinite(saved.startingBalance)
-      ? Math.max(10, Math.min(1_000_000, saved.startingBalance))
+    typeof strategySaved?.startingBalance === 'number' && Number.isFinite(strategySaved.startingBalance)
+      ? Math.max(10, Math.min(1_000_000, strategySaved.startingBalance))
       : Math.max(10, Math.min(1_000_000, Number(process.env.ALERT_BALANCE) || 100));
 
   const riskPercent =
-    typeof saved?.riskPercent === 'number' && Number.isFinite(saved.riskPercent)
-      ? Math.max(0.5, Math.min(10, saved.riskPercent))
+    typeof strategySaved?.riskPercent === 'number' && Number.isFinite(strategySaved.riskPercent)
+      ? Math.max(0.5, Math.min(10, strategySaved.riskPercent))
       : Math.max(0.5, Math.min(10, Number(process.env.ALERT_RISK_PERCENT) || 2));
 
   const lotSizingMode: 'auto_risk' | 'manual_lot' =
-    saved?.lotSizingMode === 'manual_lot' ? 'manual_lot' : 'auto_risk';
+    strategySaved?.lotSizingMode === 'manual_lot' ? 'manual_lot' : 'auto_risk';
 
   const manualLotSize =
-    typeof saved?.manualLotSize === 'number' && Number.isFinite(saved.manualLotSize)
-      ? Math.max(0.01, Math.min(50, Math.round(saved.manualLotSize * 100) / 100))
+    typeof strategySaved?.manualLotSize === 'number' && Number.isFinite(strategySaved.manualLotSize)
+      ? Math.max(0.01, Math.min(50, Math.round(strategySaved.manualLotSize * 100) / 100))
       : 0.05;
 
   const autoSwitchTimeframe =
-    typeof saved?.autoSwitchTimeframe === 'boolean'
-      ? saved.autoSwitchTimeframe
+    typeof strategySaved?.autoSwitchTimeframe === 'boolean'
+      ? strategySaved.autoSwitchTimeframe
       : process.env.ALERT_AUTO_SWITCH !== 'false';
 
   const minConfidence =
-    typeof saved?.minConfidence === 'number' && Number.isFinite(saved.minConfidence)
-      ? Math.max(55, Math.min(92, Math.round(saved.minConfidence)))
+    typeof strategySaved?.minConfidence === 'number' && Number.isFinite(strategySaved.minConfidence)
+      ? Math.max(55, Math.min(92, Math.round(strategySaved.minConfidence)))
       : Math.max(55, Math.min(92, Math.round(Number(process.env.ALERT_MIN_CONFIDENCE) || 72)));
 
-  return {
+  const initial: ServerWorkerState = {
     running: false,
+    // Always preserve Telegram 24/7 connection & notification toggles across deploys!
     telegramEnabled: Boolean(saved?.telegramEnabled && botToken && chatId),
     botToken,
     chatId,
@@ -784,11 +824,16 @@ function createInitialServerWorker(): ServerWorkerState {
     manualLotSize,
     autoSwitchTimeframe,
     minConfidence,
-    skipNewsSpikes: typeof saved?.skipNewsSpikes === 'boolean' ? saved.skipNewsSpikes : true,
-    skipWeekends: typeof saved?.skipWeekends === 'boolean' ? saved.skipWeekends : true,
+    skipNewsSpikes:
+      typeof strategySaved?.skipNewsSpikes === 'boolean' ? strategySaved.skipNewsSpikes : true,
+    skipWeekends:
+      typeof strategySaved?.skipWeekends === 'boolean' ? strategySaved.skipWeekends : true,
     lookback:
-      saved?.lookback && VALID_LOOKBACKS.has(saved.lookback) ? saved.lookback : 'all',
-    autoCompound: typeof saved?.autoCompound === 'boolean' ? saved.autoCompound : true,
+      strategySaved?.lookback && VALID_LOOKBACKS.has(strategySaved.lookback)
+        ? strategySaved.lookback
+        : 'all',
+    autoCompound:
+      typeof strategySaved?.autoCompound === 'boolean' ? strategySaved.autoCompound : true,
     notifyNewSignal: typeof saved?.notifyNewSignal === 'boolean' ? saved.notifyNewSignal : true,
     notifyOutcome: typeof saved?.notifyOutcome === 'boolean' ? saved.notifyOutcome : true,
     resolvedEngineId: null,
@@ -809,6 +854,35 @@ function createInitialServerWorker(): ServerWorkerState {
     isPolling: false,
     timer: null,
   };
+
+  if (isNewDeploy) {
+    console.log(
+      `[Deploy Sync] New platform release ${PLATFORM_RELEASE_HASH} detected — refreshed all strategies & platform defaults while preserving Exness + Telegram 24/7 connections.`
+    );
+    saveTelegramVault({
+      botToken: initial.botToken,
+      chatId: initial.chatId,
+      telegramEnabled: initial.telegramEnabled,
+      timeframe: initial.timeframe,
+      rrMode: initial.rrMode,
+      engineId: initial.engineId,
+      startingBalance: initial.startingBalance,
+      riskPercent: initial.riskPercent,
+      lotSizingMode: initial.lotSizingMode,
+      manualLotSize: initial.manualLotSize,
+      autoSwitchTimeframe: initial.autoSwitchTimeframe,
+      minConfidence: initial.minConfidence,
+      skipNewsSpikes: initial.skipNewsSpikes,
+      skipWeekends: initial.skipWeekends,
+      lookback: initial.lookback,
+      autoCompound: initial.autoCompound,
+      notifyNewSignal: initial.notifyNewSignal,
+      notifyOutcome: initial.notifyOutcome,
+      releaseHash: PLATFORM_RELEASE_HASH,
+    });
+  }
+
+  return initial;
 }
 
 const serverWorker: ServerWorkerState = createInitialServerWorker();
@@ -833,6 +907,7 @@ function persistTelegramWorkerState(): void {
     autoCompound: serverWorker.autoCompound,
     notifyNewSignal: serverWorker.notifyNewSignal,
     notifyOutcome: serverWorker.notifyOutcome,
+    releaseHash: PLATFORM_RELEASE_HASH,
   });
 }
 
@@ -1288,6 +1363,7 @@ async function runServerWorkerTick(): Promise<void> {
       lockedAutoEngineId:
         serverWorker.engineId === 'auto_best' ? serverWorker.resolvedEngineId : null,
       liveLockedExits: serverWorker.liveLockedExits,
+      lookback: serverWorker.lookback,
     });
 
     if (serverWorker.engineId === 'auto_best' && !serverWorker.resolvedEngineId) {
@@ -1436,6 +1512,7 @@ function getPublicWorkerStatus() {
     lastCheckedAt: serverWorker.lastCheckedAt,
     lastPrice: serverWorker.lastPrice,
     lastError: serverWorker.lastError,
+    releaseHash: PLATFORM_RELEASE_HASH,
     logs: serverWorker.logs,
   };
 }
@@ -1474,6 +1551,7 @@ async function startServer() {
     const trader = exnessAutoTrader.getPublicStatus();
     return res.json({
       ok: true,
+      releaseHash: PLATFORM_RELEASE_HASH,
       workerRunning: serverWorker.running,
       telegramEnabled: serverWorker.telegramEnabled,
       autoTraderArmed: exnessAutoTrader.isArmed(),
@@ -2299,8 +2377,26 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    // Hashed JS/CSS bundles in /assets can cache forever, while index.html NEVER caches
+    // so every Coolify / Railpack deploy immediately updates the entire website & strategies!
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
