@@ -68,13 +68,13 @@ function fmtMoney(val: number): string {
 export default function App() {
   const fallbackCandles = useMemo(() => generateXauUsdDataset(750), []);
 
-  const [timeframe, setTimeframe] = useState<Timeframe>('5m');
+  const [timeframe, setTimeframe] = useState<Timeframe>('1m');
   const [candles, setCandles] = useState<Candle[]>(fallbackCandles);
   const [marketInfo, setMarketInfo] = useState<MarketDataInfo>({
     source: 'Connecting to live Gold feed...',
     symbol: 'XAU/USD',
     isLive: false,
-    timeframe: '5m',
+    timeframe: '1m',
     lastUpdated: Date.now(),
   });
   const [isLoadingData, setIsLoadingData] = useState<boolean>(true);
@@ -83,7 +83,7 @@ export default function App() {
   const [activeView, setActiveView] = useState<ActiveView>('signals');
   const [settings, setSettings] = useState<SignalUserSettings>({
     startingBalance: 100,
-    riskPercent: 2,
+    riskPercent: 10,
     lotSizingMode: 'auto_risk',
     manualLotSize: 0.05,
     skipNewsSpikes: true,
@@ -96,10 +96,10 @@ export default function App() {
   const [selectedSignal, setSelectedSignal] = useState<SignalRecord | null>(null);
   const [focusBarIndex, setFocusBarIndex] = useState<number | null>(null);
   const [copiedHeader, setCopiedHeader] = useState(false);
-  const [lookback, setLookback] = useState<LookbackWindow>('all');
+  const [lookback, setLookback] = useState<LookbackWindow>('1w');
 
-  // Smart Multi-Timeframe Auto-Switch & High-Confidence Radar state (ON by default)
-  const [autoSwitchTimeframe, setAutoSwitchTimeframe] = useState<boolean>(true);
+  // Smart Multi-Timeframe Auto-Switch & High-Confidence Radar state (locked on 1M by default)
+  const [autoSwitchTimeframe, setAutoSwitchTimeframe] = useState<boolean>(false);
   const [minConfidence, setMinConfidence] = useState<number>(72);
   const [smartRadar, setSmartRadar] = useState<SmartRadarSnapshot | null>(null);
   const [isScanningRadar, setIsScanningRadar] = useState<boolean>(false);
@@ -118,12 +118,12 @@ export default function App() {
     persistedOnDisk: false,
     maskedChatId: '',
     running: false,
-    timeframe: '5m',
+    timeframe: '1m',
     rrMode: 'high_winrate',
     engineId: 'auto_best',
     resolvedEngineName: '',
     startingBalance: 100,
-    riskPercent: 2,
+    riskPercent: 10,
     notifyNewSignal: true,
     notifyOutcome: true,
     lastCheckedAt: null,
@@ -142,7 +142,7 @@ export default function App() {
     symbol: 'XAUUSDm',
     lotMode: 'strategy',
     fixedLots: 0.01,
-    maxLots: 0.05,
+    maxLots: 20,
     maxOpenPositions: 1,
     maxDailyTrades: 0,
     practiceStartingBalance: 10000,
@@ -162,7 +162,7 @@ export default function App() {
     symbol: 'XAUUSDm',
     lotMode: 'strategy',
     fixedLots: 0.01,
-    maxLots: 0.05,
+    maxLots: 20,
     maxOpenPositions: 1,
     maxDailyTrades: 0,
     dailyTradesCount: 0,
@@ -413,13 +413,21 @@ export default function App() {
               if (matchPrev || strictlyNewer.length > 0) {
                 const merged = prev.slice(0, -1);
                 if (matchPrev) {
-                  merged.push({
-                    ...matchPrev,
-                    index: merged.length,
-                    open: prevLive.open,
-                    high: Math.max(prevLive.high, matchPrev.high),
-                    low: Math.min(prevLive.low, matchPrev.low),
-                  });
+                  if (strictlyNewer.length > 0) {
+                    // Server just finalized prevLive with canonical official Dukascopy OHLCV before closed-bar evaluation
+                    merged.push({
+                      ...matchPrev,
+                      index: merged.length,
+                    });
+                  } else {
+                    merged.push({
+                      ...matchPrev,
+                      index: merged.length,
+                      open: prevLive.open,
+                      high: Math.max(prevLive.high, matchPrev.high),
+                      low: Math.min(prevLive.low, matchPrev.low),
+                    });
+                  }
                 } else {
                   merged.push({ ...prevLive, index: merged.length });
                 }
@@ -491,6 +499,8 @@ export default function App() {
           setCandles((prev) => {
             if (prev.length === 0) return prev;
             const last = prev[prev.length - 1];
+            // Only update actively forming bucket; never mutate an already-closed bar
+            if (now - last.time >= tfMs) return prev;
             if (last.close === livePx) return prev;
             const next = prev.slice();
             // ONLY mutate live forming bar close & monotonic high/low — NEVER touch open or any closed bar!
@@ -1191,6 +1201,16 @@ export default function App() {
                   exnessForm.login.trim().length >= 4 &&
                   exnessForm.password.trim().length >= 4)
               }
+              liveBrokerEquity={
+                autoTraderStatus.connected && autoTraderStatus.accountInfo
+                  ? autoTraderStatus.accountInfo.equity > 0
+                    ? autoTraderStatus.accountInfo.equity
+                    : autoTraderStatus.accountInfo.balance
+                  : null
+              }
+              exnessLotMode={exnessForm.lotMode}
+              exnessFixedLots={exnessForm.fixedLots}
+              exnessMaxLots={exnessForm.maxLots}
               onOpenExnessModal={() => {
                 void refreshAutoTraderStatus();
                 setIsAutoTraderOpen(true);
@@ -1547,6 +1567,10 @@ export default function App() {
         minConfidence={minConfidence}
         onChangeMinConfidence={handleChangeMinConfidence}
         latestSignal={activeResult.latestDisplaySignal}
+        riskPercent={settings.riskPercent}
+        lotSizingMode={settings.lotSizingMode ?? 'auto_risk'}
+        manualLotSize={settings.manualLotSize ?? 0.05}
+        startingBalance={settings.startingBalance}
         onSwitchMode={handleSwitchExnessMode}
         onConfirmConnection={handleConfirmExnessConnection}
         onManualPushTrade={handleManualPushTrade}

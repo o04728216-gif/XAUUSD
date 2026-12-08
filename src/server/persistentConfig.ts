@@ -13,6 +13,7 @@ export interface PersistedExnessConfig {
   lotMode: 'strategy' | 'fixed';
   fixedLots: number;
   maxLots: number;
+  maxLotsCustomized?: boolean;
   maxOpenPositions: number;
   maxDailyTrades: number; // 0 = Unlimited
   practiceStartingBalance: number;

@@ -1,6 +1,14 @@
 import crypto from 'crypto';
 import type { SignalRecord, Timeframe } from '../types/strategy.ts';
+import { calculateEquityRiskLots } from '../engine/signalEngine.ts';
 import { loadVault, saveExnessVault } from './persistentConfig.ts';
+
+export interface LiveRiskSizingInput {
+  riskPercent: number;
+  lotSizingMode?: 'auto_risk' | 'manual_lot';
+  manualLotSize?: number;
+  fallbackEquity?: number;
+}
 
 export type ExnessPlatform = 'mt5' | 'mt4';
 export type ExecutionMode = 'live_exness' | 'practice';
@@ -180,7 +188,8 @@ class ExnessAutoTraderManager {
 
   private lotMode: 'strategy' | 'fixed' = 'strategy';
   private fixedLots = 0.01;
-  private maxLots = 0.05;
+  private maxLots = 20;
+  private maxLotsCustomized = false;
   private maxOpenPositions = 1;
   // 0 = Unlimited trades per day
   private maxDailyTrades = 0;
@@ -232,7 +241,15 @@ class ExnessAutoTraderManager {
         this.fixedLots = roundLot(saved.fixedLots);
       }
       if (typeof saved.maxLots === 'number' && Number.isFinite(saved.maxLots)) {
-        this.maxLots = roundLot(saved.maxLots);
+        const legacyUnmodifiedCap = saved.maxLots <= 0.05 && saved.maxLotsCustomized !== true;
+        if (legacyUnmodifiedCap) {
+          // Auto-upgrade old buggy 0.05 default cap so auto-risk lots (e.g. 0.13) are never silently chopped to 0.05
+          this.maxLots = 20;
+          this.maxLotsCustomized = false;
+        } else {
+          this.maxLots = roundLot(saved.maxLots);
+          this.maxLotsCustomized = saved.maxLotsCustomized === true;
+        }
       }
       if (typeof saved.maxOpenPositions === 'number' && Number.isFinite(saved.maxOpenPositions)) {
         this.maxOpenPositions = Math.max(1, Math.min(10, Math.floor(saved.maxOpenPositions)));
@@ -322,6 +339,7 @@ class ExnessAutoTraderManager {
       lotMode: this.lotMode,
       fixedLots: this.fixedLots,
       maxLots: this.maxLots,
+      maxLotsCustomized: this.maxLotsCustomized,
       maxOpenPositions: this.maxOpenPositions,
       maxDailyTrades: this.maxDailyTrades,
       practiceStartingBalance: this.practiceStartingBalance,
@@ -678,7 +696,11 @@ class ExnessAutoTraderManager {
       }
     }
     if (typeof input.maxLots === 'number' && Number.isFinite(input.maxLots)) {
-      this.maxLots = roundLot(Math.max(0.01, Math.min(20, input.maxLots)));
+      const nextMax = roundLot(Math.max(0.01, Math.min(20, input.maxLots)));
+      if (nextMax !== this.maxLots) {
+        this.maxLotsCustomized = true;
+      }
+      this.maxLots = nextMax;
     }
     if (typeof input.maxOpenPositions === 'number' && Number.isFinite(input.maxOpenPositions)) {
       this.maxOpenPositions = Math.max(1, Math.min(10, Math.floor(input.maxOpenPositions)));
@@ -1149,6 +1171,67 @@ class ExnessAutoTraderManager {
   }
 
   /**
+   * Computes exact execution lot size from live connected MT5/Practice equity + user risk settings
+   * so MT5 opens the EXACT same lot size calculated on screen (never choked by an outdated cap or
+   * backtest-compounded balance).
+   */
+  private async resolveLiveExecutionLots(params: {
+    entryPrice: number;
+    slPrice: number;
+    fallbackSignalLots: number;
+    riskSettings?: LiveRiskSizingInput;
+  }): Promise<number> {
+    if (this.lotMode === 'fixed') {
+      return roundLot(Math.min(this.maxLots, Math.max(0.01, this.fixedLots)));
+    }
+
+    const rs = params.riskSettings;
+    if (rs?.lotSizingMode === 'manual_lot' && typeof rs.manualLotSize === 'number' && rs.manualLotSize >= 0.01) {
+      return roundLot(Math.min(this.maxLots, Math.max(0.01, rs.manualLotSize)));
+    }
+
+    // Refresh real Exness MT5 equity right before sizing if cached summary is >15s old
+    if (this.executionMode === 'live_exness' && this.hasExnessCreds()) {
+      const stale = !this.accountInfo || this.accountInfo.isPractice || Date.now() - this.lastLiveRefreshAt > 15_000;
+      if (stale) {
+        try {
+          if (!this.mtApiSessionId) {
+            await this.ensureDirectMtApiSession(false);
+          }
+          await this.refreshLiveAccountState(true);
+        } catch {
+          // Fall back cleanly to last known equity or configured balance
+        }
+      }
+    }
+
+    let liveEquity: number | null = null;
+    if (this.executionMode === 'practice') {
+      liveEquity = this.buildPracticeAccountInfo().equity;
+    } else if (this.accountInfo && !this.accountInfo.isPractice) {
+      const eq = this.accountInfo.equity > 0 ? this.accountInfo.equity : this.accountInfo.balance;
+      if (Number.isFinite(eq) && eq > 0) liveEquity = eq;
+    }
+    if ((!liveEquity || liveEquity <= 0) && rs?.fallbackEquity && rs.fallbackEquity > 0) {
+      liveEquity = rs.fallbackEquity;
+    }
+
+    if (liveEquity && liveEquity > 0 && rs && Number.isFinite(rs.riskPercent) && rs.riskPercent > 0) {
+      const sized = calculateEquityRiskLots({
+        equity: liveEquity,
+        riskPercent: rs.riskPercent,
+        entryPrice: params.entryPrice,
+        slPrice: params.slPrice,
+        lotSizingMode: 'auto_risk',
+        maxLots: this.maxLots,
+      });
+      return sized.lots;
+    }
+
+    return roundLot(Math.min(this.maxLots, Math.max(0.01, params.fallbackSignalLots)));
+  }
+
+  /**
    * Automatic zero-repaint signal execution when Auto-Trade is ON.
    */
   public async executeSignal(
@@ -1156,16 +1239,21 @@ class ExnessAutoTraderManager {
     timeframe: Timeframe,
     engineName: string,
     liveSpotPrice: number | null,
-    signalKey: string
+    signalKey: string,
+    riskSettings?: LiveRiskSizingInput
   ): Promise<ExecutionLogEntry | null> {
     if (!this.armed) return null;
     if (this.executedSignalKeys.has(signalKey)) return null;
     this.executedSignalKeys.add(signalKey);
 
     this.resetDailyCounterIfNeeded();
-    const desiredLots = this.lotMode === 'fixed' ? this.fixedLots : sig.standardLots;
-    const lots = roundLot(Math.min(this.maxLots, Math.max(0.01, desiredLots)));
     const refPrice = liveSpotPrice && liveSpotPrice > 100 ? liveSpotPrice : sig.entryPrice;
+    const lots = await this.resolveLiveExecutionLots({
+      entryPrice: refPrice,
+      slPrice: sig.slPrice,
+      fallbackSignalLots: sig.standardLots,
+      riskSettings,
+    });
 
     if (this.maxDailyTrades > 0 && this.dailyTradesCount >= this.maxDailyTrades) {
       return this.pushExecution({
@@ -1234,6 +1322,7 @@ class ExnessAutoTraderManager {
     standardLots: number;
     engineName: string;
     liveSpotPrice: number | null;
+    riskSettings?: LiveRiskSizingInput;
   }): Promise<{ ok: boolean; execution: ExecutionLogEntry; error?: string }> {
     if (this.executionMode === 'live_exness' && !this.hasExnessCreds()) {
       const entry = this.pushExecution({
@@ -1252,9 +1341,13 @@ class ExnessAutoTraderManager {
       return { ok: false, execution: entry, error: entry.message };
     }
 
-    const desiredLots = this.lotMode === 'fixed' ? this.fixedLots : params.standardLots;
-    const lots = roundLot(Math.min(this.maxLots, Math.max(0.01, desiredLots)));
     const spot = params.liveSpotPrice && params.liveSpotPrice > 100 ? params.liveSpotPrice : params.entryPrice;
+    const lots = await this.resolveLiveExecutionLots({
+      entryPrice: spot,
+      slPrice: params.slPrice,
+      fallbackSignalLots: params.standardLots,
+      riskSettings: params.riskSettings,
+    });
 
     // Preserve exact strategy TP & SL if still valid around live spot; otherwise anchor same TP/SL distances to live spot so Exness never rejects stops
     let tp = Number(params.tpPrice.toFixed(2));

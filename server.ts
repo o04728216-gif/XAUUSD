@@ -332,6 +332,9 @@ interface OhlcvRow {
 }
 
 const immutableStore = new Map<Timeframe, RawCandle[]>();
+// Tracks the timestamp of any temporary Swissquote-only live forming bar so it is NEVER frozen
+// into closed history before Dukascopy publishes the canonical official bar OHLCV.
+const syntheticFormingBarTime = new Map<Timeframe, number>();
 
 async function fetchSwissquoteXauUsd(): Promise<{
   price: number;
@@ -373,11 +376,15 @@ async function fetchSwissquoteXauUsd(): Promise<{
 }
 
 /**
- * Append-only merge that NEVER mutates or drops already-closed historical bars,
- * and strictly prevents duplicate/unaligned sub-bucket candles.
- * Guarantees 100% non-repainting historical candles across refreshes and new bar closes.
+ * Append-only merge that NEVER mutates or drops already-closed official Dukascopy bars,
+ * and strictly prevents synthetic Swissquote placeholders from being frozen into closed history.
+ * Guarantees 100% zero-repaint AND 100% identical closed candles across Production and Preview.
  */
-function mergeImmutableCandles(tf: Timeframe, incoming: RawCandle[]): RawCandle[] {
+function mergeImmutableCandles(
+  tf: Timeframe,
+  incoming: RawCandle[],
+  incomingSyntheticTime: number | null = null
+): RawCandle[] {
   const tfMs = TF_DURATION_MS[tf];
   const minStepMs = Math.floor(tfMs * 0.8);
 
@@ -392,43 +399,75 @@ function mergeImmutableCandles(tf: Timeframe, incoming: RawCandle[]): RawCandle[
   if (!existing || existing.length === 0) {
     const seeded = cleanIncoming.map((c, idx) => ({ ...c, index: idx }));
     immutableStore.set(tf, seeded);
+    if (incomingSyntheticTime !== null && seeded[seeded.length - 1]?.time === incomingSyntheticTime) {
+      syntheticFormingBarTime.set(tf, incomingSyntheticTime);
+    } else {
+      syntheticFormingBarTime.delete(tf);
+    }
     return seeded;
   }
 
-  // Keep ALL historical closed candles (0 .. existing.length - 2) 100% untouched & immutable!
+  // Keep ALL previously closed official candles (0 .. existing.length - 2) 100% untouched & immutable!
   const merged = existing.slice(0, -1);
   const prevLive = existing[existing.length - 1];
+  const prevWasSynthetic = syntheticFormingBarTime.get(tf) === prevLive.time;
 
-  // Match prevLive by exact timestamp (or sub-bucket collision) and only append genuinely new timeframe buckets
   const matchingPrevLive = cleanIncoming.find(
     (c) => c.time === prevLive.time || (c.time > prevLive.time && c.time < prevLive.time + minStepMs)
   );
   const strictlyNewer = cleanIncoming.filter((c) => c.time >= prevLive.time + minStepMs);
 
+  const matchIsOfficial =
+    Boolean(matchingPrevLive) && matchingPrevLive!.time !== incomingSyntheticTime;
+
   if (matchingPrevLive) {
-    // Preserve prevLive's original open price & timestamp; expand high/low monotonically so nothing un-touches
-    merged.push({
-      ...matchingPrevLive,
-      time: prevLive.time,
-      index: merged.length,
-      open: prevLive.open,
-      high: Math.max(prevLive.high, matchingPrevLive.high),
-      low: Math.min(prevLive.low, matchingPrevLive.low),
-      volume: Math.max(prevLive.volume, matchingPrevLive.volume),
-    });
+    if (matchIsOfficial && (strictlyNewer.length > 0 || prevWasSynthetic)) {
+      // Bar is now officially published by Dukascopy BEFORE ever being evaluated as a closed bar:
+      // adopt Dukascopy's canonical bank OHLCV so Production & Preview match 100% identically!
+      merged.push({
+        ...matchingPrevLive,
+        time: prevLive.time,
+        index: merged.length,
+      });
+    } else {
+      // Still forming in the same live bucket: expand high/low monotonically so nothing un-touches
+      merged.push({
+        ...matchingPrevLive,
+        time: prevLive.time,
+        index: merged.length,
+        open: prevLive.open,
+        high: Math.max(prevLive.high, matchingPrevLive.high),
+        low: Math.min(prevLive.low, matchingPrevLive.low),
+        volume: Math.max(prevLive.volume, matchingPrevLive.volume),
+      });
+    }
   } else {
     merged.push({ ...prevLive, index: merged.length });
   }
 
   let lastTime = merged[merged.length - 1].time;
+  let lastIsSynthetic = prevWasSynthetic && !matchIsOfficial;
+
   for (const nb of strictlyNewer) {
+    const nbIsSynthetic = nb.time === incomingSyntheticTime;
+    // CRITICAL: Never push a newer synthetic forming bar on top of an unfinalized synthetic bar!
+    // Wait until Dukascopy publishes the official bar so Production never fires ghost trades.
+    if (lastIsSynthetic && nbIsSynthetic) {
+      continue;
+    }
     if (nb.time >= lastTime + minStepMs) {
       merged.push({ ...nb, index: merged.length });
       lastTime = nb.time;
+      lastIsSynthetic = nbIsSynthetic;
     }
   }
 
   immutableStore.set(tf, merged);
+  if (lastIsSynthetic) {
+    syntheticFormingBarTime.set(tf, merged[merged.length - 1].time);
+  } else {
+    syntheticFormingBarTime.delete(tf);
+  }
   return merged;
 }
 
@@ -567,6 +606,8 @@ async function fetchDukascopyXauUsd(tf: Timeframe): Promise<{ candles: RawCandle
     (spotQuote.ts === null || now - spotQuote.ts < 15 * 60_000);
   const spotMid = spotFresh ? spotQuote!.price : null;
 
+  let syntheticTime: number | null = null;
+
   if (tf === '1m') {
     const currentBucketStart = Math.floor(now / tfMs) * tfMs;
     const marketOpen = now - lastCompleted.time < 10 * 60_000;
@@ -575,7 +616,8 @@ async function fetchDukascopyXauUsd(tf: Timeframe): Promise<{ candles: RawCandle
         lastCompleted.close = spotMid;
         lastCompleted.high = Math.max(lastCompleted.high, spotMid);
         lastCompleted.low = Math.min(lastCompleted.low, spotMid);
-      } else if (lastCompleted.time < currentBucketStart && currentBucketStart - lastCompleted.time <= 180_000) {
+      } else if (currentBucketStart === lastCompleted.time + tfMs) {
+        // Only append the immediate live forming bucket right after the latest official closed bar
         rows.push({
           time: currentBucketStart,
           open: lastCompleted.close,
@@ -584,6 +626,7 @@ async function fetchDukascopyXauUsd(tf: Timeframe): Promise<{ candles: RawCandle
           close: spotMid,
           volume: 1,
         });
+        syntheticTime = currentBucketStart;
       }
     }
   } else {
@@ -635,7 +678,7 @@ async function fetchDukascopyXauUsd(tf: Timeframe): Promise<{ candles: RawCandle
         newestBar.low = Math.min(newestBar.low, spotMid);
       } else if (
         newestBar.time < currentBucketStart &&
-        currentBucketStart - newestBar.time <= tfMs * 2
+        currentBucketStart - newestBar.time <= tfMs
       ) {
         rows.push({
           time: currentBucketStart,
@@ -645,13 +688,14 @@ async function fetchDukascopyXauUsd(tf: Timeframe): Promise<{ candles: RawCandle
           close: spotMid,
           volume: 1,
         });
+        syntheticTime = currentBucketStart;
       }
     }
   }
 
   // Real Forex Spot XAU/USD candles: never strip Sunday evening NY open sessions!
   const normalized = normalizeCandles(rows, false);
-  const immutableCandles = mergeImmutableCandles(tf, normalized);
+  const immutableCandles = mergeImmutableCandles(tf, normalized, syntheticTime);
 
   return {
     candles: immutableCandles,
@@ -720,8 +764,8 @@ function maskChatId(id: string): string {
 }
 
 function parseEnvTimeframe(): Timeframe {
-  const raw = String(process.env.ALERT_TIMEFRAME || '5m').toLowerCase() as Timeframe;
-  return ALLOWED_TIMEFRAMES.has(raw) ? raw : '5m';
+  const raw = String(process.env.ALERT_TIMEFRAME || '1m').toLowerCase() as Timeframe;
+  return ALLOWED_TIMEFRAMES.has(raw) ? raw : '1m';
 }
 
 function parseEnvRrMode(): RrMode {
@@ -789,7 +833,7 @@ function createInitialServerWorker(): ServerWorkerState {
   const riskPercent =
     typeof strategySaved?.riskPercent === 'number' && Number.isFinite(strategySaved.riskPercent)
       ? Math.max(0.5, Math.min(10, strategySaved.riskPercent))
-      : Math.max(0.5, Math.min(10, Number(process.env.ALERT_RISK_PERCENT) || 2));
+      : Math.max(0.5, Math.min(10, Number(process.env.ALERT_RISK_PERCENT) || 10));
 
   const lotSizingMode: 'auto_risk' | 'manual_lot' =
     strategySaved?.lotSizingMode === 'manual_lot' ? 'manual_lot' : 'auto_risk';
@@ -802,7 +846,7 @@ function createInitialServerWorker(): ServerWorkerState {
   const autoSwitchTimeframe =
     typeof strategySaved?.autoSwitchTimeframe === 'boolean'
       ? strategySaved.autoSwitchTimeframe
-      : process.env.ALERT_AUTO_SWITCH !== 'false';
+      : process.env.ALERT_AUTO_SWITCH === 'true';
 
   const minConfidence =
     typeof strategySaved?.minConfidence === 'number' && Number.isFinite(strategySaved.minConfidence)
@@ -831,7 +875,7 @@ function createInitialServerWorker(): ServerWorkerState {
     lookback:
       strategySaved?.lookback && VALID_LOOKBACKS.has(strategySaved.lookback)
         ? strategySaved.lookback
-        : 'all',
+        : '1w',
     autoCompound:
       typeof strategySaved?.autoCompound === 'boolean' ? strategySaved.autoCompound : true,
     notifyNewSignal: typeof saved?.notifyNewSignal === 'boolean' ? saved.notifyNewSignal : true,
@@ -1067,14 +1111,19 @@ async function ensureAllTimeframesLoaded(
     }
 
     const candlesByTf: Partial<Record<Timeframe, Candle[]>> = {};
+    const tickNow = Date.now();
     for (const tf of SCAN_TIMEFRAMES) {
       const c = immutableStore.get(tf);
       if (c && c.length >= 60) {
         if (spotPrice && spotPrice > 100) {
           const last = c[c.length - 1];
-          last.close = spotPrice;
-          last.high = Math.max(last.high, spotPrice);
-          last.low = Math.min(last.low, spotPrice);
+          const tfMs = TF_DURATION_MS[tf];
+          // Only update live spot on the actively forming bucket, never mutating a closed bar
+          if (tickNow - last.time < tfMs) {
+            last.close = spotPrice;
+            last.high = Math.max(last.high, spotPrice);
+            last.low = Math.min(last.low, spotPrice);
+          }
         }
         candlesByTf[tf] = c;
       }
@@ -1245,16 +1294,28 @@ async function runServerWorkerTick(): Promise<void> {
             serverWorker.seenOpenKeys.add(k);
 
             let exnessSummaryLine = '';
+            let sigForTelegram = sig;
             if (hasAutoTrader) {
               const execRes = await exnessAutoTrader.executeSignal(
                 sig,
                 candidate.timeframe,
                 candidate.engineName,
                 serverWorker.lastPrice,
-                k
+                k,
+                {
+                  riskPercent: serverWorker.riskPercent,
+                  lotSizingMode: serverWorker.lotSizingMode,
+                  manualLotSize: serverWorker.manualLotSize,
+                  fallbackEquity: serverWorker.startingBalance,
+                }
               );
               if (execRes) {
                 if (execRes.status === 'EXECUTED') {
+                  sigForTelegram = {
+                    ...sig,
+                    standardLots: execRes.lots,
+                    positionSizeOz: Number((execRes.lots * 100).toFixed(2)),
+                  };
                   exnessSummaryLine = `\n\n🤖 Exness Order:  FILLED #${execRes.orderId ?? ''} (${execRes.lots.toFixed(2)} Lots · ${execRes.symbol})`;
                 } else {
                   exnessSummaryLine = `\n\n⚠️ Exness Status: ${execRes.status} — ${execRes.message}`;
@@ -1265,7 +1326,7 @@ async function runServerWorkerTick(): Promise<void> {
             if (hasTelegram && serverWorker.notifyNewSignal) {
               const smartHeader = `\n🧠 Smart Auto-Switch: ${candidate.timeframe.toUpperCase()} · ${candidate.liveConfidence}% Confidence · ${candidate.confidenceReasons.join(' · ')}`;
               const text =
-                formatServerNewSignal(sig, candidate.engineName, candidate.timeframe) +
+                formatServerNewSignal(sigForTelegram, candidate.engineName, candidate.timeframe) +
                 smartHeader +
                 exnessSummaryLine;
               const res = await sendTelegramMessage(token, chatId, text);
@@ -1323,16 +1384,18 @@ async function runServerWorkerTick(): Promise<void> {
       return;
     }
 
-    // Apply live Swissquote Forex XAU/USD spot tick monotonically to the forming last candle
+    // Apply live Swissquote Forex XAU/USD spot tick monotonically ONLY to the actively forming bucket
     const sq = await fetchSwissquoteXauUsd();
     if (sq && sq.price > 100) {
       serverWorker.lastPrice = sq.price;
       lastTickCache = { price: sq.price, time: now, source: 'Live Forex XAU/USD' };
       lastTickFetchedAt = now;
       const last = candles[candles.length - 1];
-      last.close = sq.price;
-      last.high = Math.max(last.high, sq.price);
-      last.low = Math.min(last.low, sq.price);
+      if (now - last.time < tfMs) {
+        last.close = sq.price;
+        last.high = Math.max(last.high, sq.price);
+        last.low = Math.min(last.low, sq.price);
+      }
     } else {
       serverWorker.lastPrice = candles[candles.length - 1].close;
     }
@@ -1411,16 +1474,28 @@ async function runServerWorkerTick(): Promise<void> {
         serverWorker.seenOpenKeys.add(k);
 
         let exnessSummaryLine = '';
+        let sigForTelegram = sig;
         if (hasAutoTrader) {
           const execRes = await exnessAutoTrader.executeSignal(
             sig,
             tf,
             active.engineName,
             serverWorker.lastPrice,
-            k
+            k,
+            {
+              riskPercent: serverWorker.riskPercent,
+              lotSizingMode: serverWorker.lotSizingMode,
+              manualLotSize: serverWorker.manualLotSize,
+              fallbackEquity: serverWorker.startingBalance,
+            }
           );
           if (execRes) {
             if (execRes.status === 'EXECUTED') {
+              sigForTelegram = {
+                ...sig,
+                standardLots: execRes.lots,
+                positionSizeOz: Number((execRes.lots * 100).toFixed(2)),
+              };
               exnessSummaryLine = `\n\n🤖 Exness Order:  FILLED #${execRes.orderId ?? ''} (${execRes.lots.toFixed(2)} Lots · ${execRes.symbol})`;
             } else {
               exnessSummaryLine = `\n\n⚠️ Exness Status: ${execRes.status} — ${execRes.message}`;
@@ -1429,7 +1504,7 @@ async function runServerWorkerTick(): Promise<void> {
         }
 
         if (hasTelegram && serverWorker.notifyNewSignal) {
-          const text = formatServerNewSignal(sig, active.engineName, tf) + exnessSummaryLine;
+          const text = formatServerNewSignal(sigForTelegram, active.engineName, tf) + exnessSummaryLine;
           const res = await sendTelegramMessage(token, chatId, text);
           pushWorkerLog(
             'NEW_SIGNAL',
@@ -1920,6 +1995,24 @@ async function startServer() {
       standardLots: lotsNum,
       engineName: cleanEngine,
       liveSpotPrice: liveSpot,
+      riskSettings: {
+        riskPercent:
+          typeof maybeCreds.riskPercent === 'number' && Number.isFinite(maybeCreds.riskPercent)
+            ? maybeCreds.riskPercent
+            : serverWorker.riskPercent,
+        lotSizingMode:
+          maybeCreds.lotSizingMode === 'manual_lot' || maybeCreds.lotSizingMode === 'auto_risk'
+            ? maybeCreds.lotSizingMode
+            : serverWorker.lotSizingMode,
+        manualLotSize:
+          typeof maybeCreds.manualLotSize === 'number' && Number.isFinite(maybeCreds.manualLotSize)
+            ? maybeCreds.manualLotSize
+            : serverWorker.manualLotSize,
+        fallbackEquity:
+          typeof maybeCreds.startingBalance === 'number' && Number.isFinite(maybeCreds.startingBalance)
+            ? maybeCreds.startingBalance
+            : serverWorker.startingBalance,
+      },
     });
 
     // Optionally send a clean Telegram confirmation if 24/7 Telegram is enabled and order filled

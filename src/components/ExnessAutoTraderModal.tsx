@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { RrMode, SignalRecord, Timeframe } from '../types/strategy';
+import { calculateEquityRiskLots } from '../engine/signalEngine';
 
 export type ExecutionMode = 'live_exness' | 'practice';
 
@@ -135,6 +136,10 @@ interface ExnessAutoTraderModalProps {
   minConfidence: number;
   onChangeMinConfidence: (val: number) => void;
   latestSignal: SignalRecord | null;
+  riskPercent: number;
+  lotSizingMode: 'auto_risk' | 'manual_lot';
+  manualLotSize: number;
+  startingBalance: number;
   onSwitchMode: (mode: ExecutionMode) => Promise<{ ok: boolean; error?: string }>;
   onConfirmConnection: () => Promise<{ ok: boolean; message?: string; error?: string }>;
   onManualPushTrade: (sig: SignalRecord) => Promise<{ ok: boolean; message?: string; error?: string }>;
@@ -179,6 +184,10 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
   minConfidence,
   onChangeMinConfidence,
   latestSignal,
+  riskPercent,
+  lotSizingMode,
+  manualLotSize,
+  startingBalance,
   onSwitchMode,
   onConfirmConnection,
   onManualPushTrade,
@@ -295,12 +304,27 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
     });
   };
 
-  const effectiveLots = latestSignal
-    ? Math.min(
-        form.maxLots,
-        Math.max(0.01, form.lotMode === 'fixed' ? form.fixedLots : latestSignal.standardLots)
-      )
-    : form.fixedLots;
+  const effectiveLots = (() => {
+    if (!latestSignal) return form.fixedLots;
+    if (form.lotMode === 'fixed') {
+      return Math.min(form.maxLots, Math.max(0.01, form.fixedLots));
+    }
+    const brokerEq =
+      status.connected && status.accountInfo
+        ? status.accountInfo.equity > 0
+          ? status.accountInfo.equity
+          : status.accountInfo.balance
+        : startingBalance;
+    return calculateEquityRiskLots({
+      equity: brokerEq,
+      riskPercent,
+      entryPrice: latestSignal.entryPrice,
+      slPrice: latestSignal.slPrice,
+      lotSizingMode,
+      manualLotSize,
+      maxLots: form.maxLots,
+    }).lots;
+  })();
 
   return (
     <div
@@ -694,7 +718,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                     onChange={(e) =>
                       onChangeForm({
                         ...form,
-                        maxLots: Math.max(0.01, Number(e.target.value) || 0.05),
+                        maxLots: Math.max(0.01, Number(e.target.value) || 20),
                       })
                     }
                     className="w-full px-2.5 py-2 sm:py-1.5 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono focus:outline-none focus:border-[#E5B94E]"

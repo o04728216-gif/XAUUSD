@@ -1419,10 +1419,66 @@ const LOOKBACK_DAYS: Record<Exclude<LookbackWindow, 'all'>, number> = {
   '3m': 90,
 };
 
+export interface LiveEquityLotResult {
+  lots: number;
+  rawLots: number;
+  oz: number;
+  riskDollars: number;
+  cappedByMax: boolean;
+}
+
+/**
+ * Single source of truth for live XAU/USD MT5 lot sizing from real account equity.
+ * Used identically by SignalHeroCard, ExnessAutoTraderModal, Server Worker, and Exness MT5 execution
+ * so the lot size shown on screen is 100% identical to the order sent to MT5.
+ */
+export function calculateEquityRiskLots(params: {
+  equity: number;
+  riskPercent: number;
+  entryPrice: number;
+  slPrice: number;
+  lotSizingMode?: 'auto_risk' | 'manual_lot';
+  manualLotSize?: number;
+  maxLots?: number;
+}): LiveEquityLotResult {
+  const safeDist = Math.max(0.35, Math.abs(params.entryPrice - params.slPrice));
+  const cap =
+    typeof params.maxLots === 'number' && Number.isFinite(params.maxLots) && params.maxLots >= 0.01
+      ? Math.max(0.01, Math.min(50, Math.round(params.maxLots * 100) / 100))
+      : 50;
+
+  let rawLots: number;
+  if (params.lotSizingMode === 'manual_lot') {
+    const m = Number(params.manualLotSize);
+    rawLots = Number.isFinite(m) && m >= 0.01 ? Math.round(m * 100) / 100 : 0.01;
+  } else {
+    const safeEquity = Math.max(10, Number.isFinite(params.equity) ? params.equity : 1000);
+    const safeRiskPct = Math.max(0.1, Math.min(100, Number.isFinite(params.riskPercent) ? params.riskPercent : 2));
+    const targetRisk = safeEquity * (safeRiskPct / 100);
+    rawLots = Math.max(0.01, Math.min(50, Math.round((targetRisk / (safeDist * 100)) * 100) / 100));
+  }
+
+  const cappedByMax = rawLots > cap + 1e-9;
+  const lots = Number(Math.max(0.01, Math.min(cap, rawLots)).toFixed(2));
+  const oz = Number((lots * 100).toFixed(2));
+  const riskDollars = Number((oz * safeDist).toFixed(2));
+
+  return {
+    lots,
+    rawLots: Number(rawLots.toFixed(2)),
+    oz,
+    riskDollars,
+    cappedByMax,
+  };
+}
+
 /**
  * Slices a zero-repaint SignalRunResult to a recent lookback window (1W, 1M, 2M, 3M, or All)
  * WITHOUT altering indicator warmups or bar-close signals, and re-simulates exact dollar equity
  * starting from `settings.startingBalance` at the start of that window.
+ *
+ * Uses a UTC-day-anchored start boundary (`00:00 UTC` N days ago) so the window start NEVER creeps
+ * forward minute-by-minute during the trading day—trade counts strictly INCREASE as new trades close!
  */
 export function sliceSignalRunByLookback(
   result: SignalRunResult,
@@ -1437,7 +1493,8 @@ export function sliceSignalRunByLookback(
   const days = LOOKBACK_DAYS[lookback];
   const endTime = candles[candles.length - 1].time;
   const earliestCandleTime = candles[0].time;
-  const cutoffTime = endTime - days * 86_400_000;
+  const endDayStartUtc = Math.floor(endTime / 86_400_000) * 86_400_000;
+  const cutoffTime = endDayStartUtc - days * 86_400_000;
   const actualSpanDays = Math.max(1, Math.round((endTime - earliestCandleTime) / 86_400_000));
   const effectiveStartTime = Math.max(earliestCandleTime, cutoffTime);
   const lookbackNote =

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftToLine,
+  Calendar,
   Clock,
   Eye,
   EyeOff,
@@ -44,16 +45,74 @@ const TIMEFRAMES: { id: Timeframe; label: string }[] = [
   { id: '1d', label: '1D' },
 ];
 
-const WEEKDAYS: Weekday[] = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+const NY_PARTS_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+interface NyDateParts {
+  key: string; // YYYY-MM-DD in America/New_York
+  weekday: Weekday;
+  monthShort: string;
+  monthNum: number;
+  dayNum: number;
+  dayPadded: string;
+  shortDate: string; // e.g. "Dec 2"
+  hourPadded: string;
+  minutePadded: string;
+}
+
+function getNyDateParts(ts: number): NyDateParts {
+  const parts = NY_PARTS_FMT.formatToParts(new Date(ts));
+  let year = '2026';
+  let month = '01';
+  let day = '01';
+  let weekday: Weekday = 'Mon';
+  let hour = '00';
+  let minute = '00';
+
+  for (const p of parts) {
+    if (p.type === 'year') year = p.value;
+    else if (p.type === 'month') month = p.value.padStart(2, '0');
+    else if (p.type === 'day') day = p.value.padStart(2, '0');
+    else if (p.type === 'weekday') weekday = p.value.slice(0, 3) as Weekday;
+    else if (p.type === 'hour') hour = String(parseInt(p.value, 10) % 24).padStart(2, '0');
+    else if (p.type === 'minute') minute = p.value.padStart(2, '0');
+  }
+
+  const monthNum = Math.max(1, Math.min(12, parseInt(month, 10) || 1));
+  const dayNum = Math.max(1, Math.min(31, parseInt(day, 10) || 1));
+  const monthShort = MONTH_NAMES[monthNum - 1];
+
+  return {
+    key: `${year}-${month}-${day}`,
+    weekday,
+    monthShort,
+    monthNum,
+    dayNum,
+    dayPadded: day,
+    shortDate: `${monthShort} ${dayNum}`,
+    hourPadded: hour,
+    minutePadded: minute,
+  };
+}
+
+function getNyDateKey(ts: number): string {
+  return getNyDateParts(ts).key;
+}
 
 function formatCandleTime(c: Candle, tf: Timeframe): string {
-  const d = new Date(c.time);
-  const month = d.toLocaleString('en-US', { month: 'short', timeZone: 'America/New_York' });
-  const day = d.toLocaleString('en-US', { day: '2-digit', timeZone: 'America/New_York' });
-  if (tf === '1d') return `${c.weekday} · ${month} ${day}`;
-  const hh = String(c.nyHour).padStart(2, '0');
-  const mm = String(c.nyMinute).padStart(2, '0');
-  return `${c.weekday} · ${month} ${day}, ${hh}:${mm} NY`;
+  const ny = getNyDateParts(c.time);
+  if (tf === '1d') return `${ny.weekday} · ${ny.monthShort} ${ny.dayPadded}`;
+  return `${ny.weekday} · ${ny.monthShort} ${ny.dayPadded}, ${ny.hourPadded}:${ny.minutePadded} NY`;
 }
 
 function friendlySession(s: Candle['session']): string {
@@ -115,7 +174,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
   const [showNewsBands, setShowNewsBands] = useState(true);
   const [showOverlays, setShowOverlays] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [activeDayJump, setActiveDayJump] = useState<Weekday | 'ALL'>('ALL');
+  const [activeDayJump, setActiveDayJump] = useState<string>('ALL');
 
   const maxRightOffset = Math.max(24, Math.round(visibleCount * 0.65));
   const defaultRightPadding = Math.max(20, Math.round(visibleCount * 0.24));
@@ -125,21 +184,56 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     return result.activeSignal ? [...result.signals, result.activeSignal] : result.signals;
   }, [result.signals, result.activeSignal]);
 
-  const signalsByDay = useMemo(() => {
-    const map: Record<Weekday, SignalRecord[]> = {
-      Mon: [],
-      Tue: [],
-      Wed: [],
-      Thu: [],
-      Fri: [],
-      Sat: [],
-      Sun: [],
-    };
+  const todayNy = useMemo(() => {
+    const refTs = candles.length > 0 ? candles[candles.length - 1].time : Date.now();
+    return getNyDateParts(refTs);
+  }, [candles]);
+
+  const todayNyKey = todayNy.key;
+  const todayNyShort = todayNy.shortDate;
+
+  // Exact NY calendar-date buckets (newest first for the dropdown; counts ALWAYS sum to the exact chart total)
+  const { dateBucketsDesc, todaySignals } = useMemo(() => {
+    const byDate = new Map<
+      string,
+      { key: string; weekday: Weekday; shortDate: string; isToday: boolean; signals: SignalRecord[] }
+    >();
+
     for (const s of allChartSignals) {
-      if (map[s.weekday]) map[s.weekday].push(s);
+      const ny = getNyDateParts(s.entryTime);
+      let bucket = byDate.get(ny.key);
+      if (!bucket) {
+        bucket = {
+          key: ny.key,
+          weekday: ny.weekday,
+          shortDate: ny.shortDate,
+          isToday: ny.key === todayNyKey,
+          signals: [],
+        };
+        byDate.set(ny.key, bucket);
+      }
+      bucket.signals.push(s);
     }
-    return map;
-  }, [allChartSignals]);
+
+    // Always include Today's live NY date option even if 0 trades have fired today yet
+    if (!byDate.has(todayNyKey)) {
+      byDate.set(todayNyKey, {
+        key: todayNyKey,
+        weekday: todayNy.weekday,
+        shortDate: todayNyShort,
+        isToday: true,
+        signals: [],
+      });
+    }
+
+    const sortedDesc = Array.from(byDate.values()).sort((a, b) => b.key.localeCompare(a.key));
+    const todaySigs = byDate.get(todayNyKey)?.signals ?? [];
+
+    return {
+      dateBucketsDesc: sortedDesc,
+      todaySignals: todaySigs,
+    };
+  }, [allChartSignals, todayNyKey, todayNyShort, todayNy.weekday]);
 
   useEffect(() => {
     if (!isFullscreen) return;
@@ -292,11 +386,13 @@ export const TradingChart: React.FC<TradingChartProps> = ({
       ctx.fillText(p.toFixed(2), width - padRight + 8, y);
     }
 
-    // 2. Day Separator lines (Mon / Tue / Wed / Thu / Fri)
+    // 2. Day Separator lines with exact New York date (matching dropdown 1-for-1)
     for (let k = 1; k < visibleCandles.length; k++) {
       const prev = visibleCandles[k - 1];
       const curr = visibleCandles[k];
-      if (curr.weekday !== prev.weekday) {
+      const currNy = getNyDateParts(curr.time);
+      const prevNy = getNyDateParts(prev.time);
+      if (currNy.key !== prevNy.key) {
         const sx = Math.round(idxToX(curr.index) - barStep / 2) + 0.5;
         ctx.strokeStyle = 'rgba(229, 185, 78, 0.15)';
         ctx.setLineDash([4, 4]);
@@ -309,7 +405,7 @@ export const TradingChart: React.FC<TradingChartProps> = ({
         ctx.fillStyle = 'rgba(229, 185, 78, 0.68)';
         ctx.font = '600 10px "DM Sans", sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillText(curr.weekday.toUpperCase(), sx + 5, padTop + 10);
+        ctx.fillText(`${currNy.weekday.toUpperCase()} ${currNy.shortDate.toUpperCase()}`, sx + 5, padTop + 10);
       }
     }
 
@@ -563,10 +659,11 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     for (let k = 0; k < visibleCandles.length; k += labelEvery) {
       const c = visibleCandles[k];
       const x = idxToX(c.index);
+      const ny = getNyDateParts(c.time);
       const label =
         timeframe === '1d'
-          ? `${c.weekday} ${new Date(c.time).getUTCMonth() + 1}/${new Date(c.time).getUTCDate()}`
-          : `${c.weekday} ${String(c.nyHour).padStart(2, '0')}:${String(c.nyMinute).padStart(2, '0')}`;
+          ? `${ny.weekday} ${ny.monthNum}/${ny.dayNum}`
+          : `${ny.weekday} ${ny.hourPadded}:${ny.minutePadded}`;
       ctx.fillText(label, x, height - 12);
     }
 
@@ -774,29 +871,63 @@ export const TradingChart: React.FC<TradingChartProps> = ({
   };
 
   const resetView = () => {
+    setHoverIdx(null);
+    setHoverY(null);
     setVisibleCount(110);
     setEndIndex(candles.length - 1 + defaultRightPadding);
     setActiveDayJump('ALL');
   };
 
-  const jumpToWeekday = (day: Weekday | 'ALL') => {
-    setActiveDayJump(day);
-    if (day === 'ALL') {
+  const jumpToDateKey = (dateKey: string) => {
+    setHoverIdx(null);
+    setHoverY(null);
+    if (dateKey === 'ALL') {
       resetView();
       return;
     }
-    const daySigs = signalsByDay[day];
-    if (daySigs && daySigs.length > 0) {
-      const targetBar = daySigs[daySigs.length - 1].entryBar;
-      setEndIndex(Math.min(candles.length - 1 + maxRightOffset, targetBar + Math.floor(visibleCount * 0.55)));
+    setActiveDayJump(dateKey);
+
+    if (dateKey === todayNyKey) {
+      setEndIndex(candles.length - 1 + defaultRightPadding);
       return;
     }
-    for (let i = candles.length - 1; i >= 0; i--) {
-      if (candles[i].weekday === day) {
-        setEndIndex(Math.min(candles.length - 1 + maxRightOffset, i + Math.floor(visibleCount * 0.4)));
-        return;
+
+    // Locate the exact NY calendar day bounds [firstBarOfDay, lastBarOfDay] in candles
+    let firstBarOfDay = -1;
+    let lastBarOfDay = -1;
+    for (let i = 0; i < candles.length; i++) {
+      if (getNyDateKey(candles[i].time) === dateKey) {
+        if (firstBarOfDay === -1) firstBarOfDay = i;
+        lastBarOfDay = i;
       }
     }
+
+    const bucket = dateBucketsDesc.find((b) => b.key === dateKey);
+    if (bucket && bucket.signals.length > 0) {
+      const lastSig = bucket.signals[bucket.signals.length - 1];
+      // Verify exact candle index by timestamp so a live refresh can NEVER offset by even 1 bar
+      let targetBar = lastSig.entryBar;
+      if (candles[targetBar]?.time !== lastSig.entryTime) {
+        const matchedIdx = candles.findIndex((c) => c.time === lastSig.entryTime);
+        if (matchedIdx >= 0) targetBar = matchedIdx;
+      }
+
+      // Keep the rightmost visible candle (HUD main candle date) strictly ON this exact NY date!
+      const rawEnd = targetBar + Math.floor(visibleCount * 0.35);
+      if (firstBarOfDay >= 0 && lastBarOfDay >= firstBarOfDay) {
+        const clampedEnd = Math.max(firstBarOfDay, Math.min(lastBarOfDay, rawEnd));
+        setEndIndex(clampedEnd);
+      } else {
+        setEndIndex(Math.min(candles.length - 1, rawEnd));
+      }
+      return;
+    }
+
+    if (lastBarOfDay >= 0) {
+      setEndIndex(lastBarOfDay);
+      return;
+    }
+    resetView();
   };
 
   const { metrics, last10Signals } = result;
@@ -951,40 +1082,47 @@ export const TradingChart: React.FC<TradingChartProps> = ({
         </div>
       </div>
 
-      {/* Toolbar Row 2: Mon–Fri Signal Jump Bar (Single-Row Swipeable on Mobile) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-1.5 bg-[#0F131C] border-b border-white/[0.06] text-[11px]">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar w-full lg:w-auto">
-          <span className="hidden sm:inline text-slate-400 mr-1 whitespace-nowrap">
-            All Trades ({metrics.totalSignals} · {metrics.historySpanLabel}):
-          </span>
+      {/* Toolbar Row 2: Compact NY-Date Dropdown + Today Quick Jump */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 sm:py-1.5 bg-[#0F131C] border-b border-white/[0.06] text-[11px]">
+        <div className="flex items-center gap-2 w-full lg:w-auto">
+          <div className="relative flex items-center flex-1 sm:flex-none min-w-0">
+            <Calendar className="w-3.5 h-3.5 text-[#E5B94E] absolute left-2.5 pointer-events-none" />
+            <select
+              aria-label="Jump to trading date"
+              value={activeDayJump}
+              onChange={(e) => jumpToDateKey(e.target.value)}
+              className="w-full sm:w-auto pl-8 pr-7 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 bg-[#141A26] hover:bg-[#192130] border border-white/[0.1] rounded-md text-xs sm:text-[11px] font-mono tabular-nums text-white focus:outline-none focus:border-[#E5B94E] cursor-pointer"
+            >
+              <option value="ALL">
+                Latest · All {allChartSignals.length} Trades ({metrics.historySpanLabel} NY)
+              </option>
+              {dateBucketsDesc.map((b) => {
+                const tradeWord = b.signals.length === 1 ? 'trade' : 'trades';
+                const label = b.isToday
+                  ? `Today · ${b.weekday} ${b.shortDate} (${b.signals.length} ${tradeWord})`
+                  : b.weekday === 'Sun'
+                    ? `${b.weekday} ${b.shortDate} · 6pm Open (${b.signals.length} ${tradeWord})`
+                    : `${b.weekday} ${b.shortDate} (${b.signals.length} ${tradeWord})`;
+                return (
+                  <option key={b.key} value={b.key}>
+                    {label}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
           <button
             type="button"
-            onClick={() => jumpToWeekday('ALL')}
-            className={`px-2.5 sm:px-2 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded transition-colors whitespace-nowrap shrink-0 ${
-              activeDayJump === 'ALL'
-                ? 'bg-[#1F2738] text-white font-medium'
-                : 'text-slate-400 hover:text-slate-200'
+            onClick={() => jumpToDateKey(todayNyKey)}
+            className={`px-3 sm:px-2.5 py-1.5 sm:py-1 min-h-[36px] sm:min-h-0 rounded-md font-mono tabular-nums text-xs sm:text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+              activeDayJump === todayNyKey
+                ? 'bg-[#E5B94E] text-[#0B0E14] font-semibold'
+                : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 font-medium'
             }`}
           >
-            Latest ({allChartSignals.length})
+            Today ({todaySignals.length})
           </button>
-          {WEEKDAYS.map((day) => {
-            const cnt = signalsByDay[day]?.length ?? 0;
-            return (
-              <button
-                key={day}
-                type="button"
-                onClick={() => jumpToWeekday(day)}
-                className={`px-2.5 sm:px-2 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded font-mono tabular-nums transition-colors whitespace-nowrap shrink-0 ${
-                  activeDayJump === day
-                    ? 'bg-[#E5B94E] text-[#0B0E14] font-semibold'
-                    : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
-                }`}
-              >
-                {day} ({cnt})
-              </button>
-            );
-          })}
         </div>
 
         <div className="hidden sm:flex items-center gap-2 text-[11px]">

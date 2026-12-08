@@ -21,7 +21,11 @@ import {
   SignalRunResult,
   Timeframe,
 } from '../types/strategy';
-import { isGoldWeekendClosedAt, SignalUserSettings } from '../engine/signalEngine';
+import {
+  calculateEquityRiskLots,
+  isGoldWeekendClosedAt,
+  SignalUserSettings,
+} from '../engine/signalEngine';
 
 interface SignalHeroCardProps {
   activeResult: SignalRunResult;
@@ -37,6 +41,10 @@ interface SignalHeroCardProps {
   onJumpToSignal: (sig: SignalRecord) => void;
   executionMode: 'live_exness' | 'practice';
   exnessHasCreds: boolean;
+  liveBrokerEquity?: number | null;
+  exnessLotMode?: 'strategy' | 'fixed';
+  exnessFixedLots?: number;
+  exnessMaxLots?: number;
   onOpenExnessModal: () => void;
   onPushTradeToExness: (sig: SignalRecord) => Promise<{ ok: boolean; message?: string; error?: string }>;
 }
@@ -95,6 +103,10 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
   onJumpToSignal,
   executionMode,
   exnessHasCreds,
+  liveBrokerEquity = null,
+  exnessLotMode = 'strategy',
+  exnessFixedLots = 0.01,
+  exnessMaxLots = 20,
   onOpenExnessModal,
   onPushTradeToExness,
 }) => {
@@ -114,6 +126,49 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
         Math.abs(signal.entryPrice - signal.slPrice)
       : 0;
 
+  // Compute EXACT execution lot size matching ExnessAutoTrader.resolveLiveExecutionLots()
+  const hasLiveBrokerEq = typeof liveBrokerEquity === 'number' && Number.isFinite(liveBrokerEquity) && liveBrokerEquity > 0;
+  const liveSizing = (() => {
+    if (!signal) {
+      return { lots: 0, oz: 0, cappedByMax: false, usingLiveBrokerEq: false };
+    }
+    const maxCap = Math.max(0.01, Math.min(50, exnessMaxLots));
+    if (exnessLotMode === 'fixed') {
+      const lots = Number(Math.min(maxCap, Math.max(0.01, exnessFixedLots)).toFixed(2));
+      return { lots, oz: Number((lots * 100).toFixed(2)), cappedByMax: exnessFixedLots > maxCap, usingLiveBrokerEq: false };
+    }
+    if (settings.lotSizingMode === 'manual_lot') {
+      const m = Number(settings.manualLotSize ?? 0.05);
+      const lots = Number(Math.min(maxCap, Math.max(0.01, Number.isFinite(m) ? m : 0.01)).toFixed(2));
+      return { lots, oz: Number((lots * 100).toFixed(2)), cappedByMax: m > maxCap, usingLiveBrokerEq: false };
+    }
+    if (hasLiveBrokerEq) {
+      const refPx = isLiveOpen && livePrice && livePrice > 100 ? livePrice : signal.entryPrice;
+      const calc = calculateEquityRiskLots({
+        equity: liveBrokerEquity!,
+        riskPercent: settings.riskPercent,
+        entryPrice: refPx,
+        slPrice: signal.slPrice,
+        lotSizingMode: 'auto_risk',
+        maxLots: maxCap,
+      });
+      return { lots: calc.lots, oz: calc.oz, cappedByMax: calc.cappedByMax, usingLiveBrokerEq: true };
+    }
+    // Not connected to broker yet: use dashboard signal lots (also reflecting exnessMaxLots cap)
+    const calc = calculateEquityRiskLots({
+      equity: settings.autoCompound ? signal.equityBefore : settings.startingBalance,
+      riskPercent: settings.riskPercent,
+      entryPrice: signal.entryPrice,
+      slPrice: signal.slPrice,
+      lotSizingMode: 'auto_risk',
+      maxLots: maxCap,
+    });
+    return { lots: calc.lots, oz: calc.oz, cappedByMax: calc.cappedByMax, usingLiveBrokerEq: false };
+  })();
+
+  const displayLots = liveSizing.lots;
+  const displayOz = liveSizing.oz;
+
   const handleCopySignal = async () => {
     if (!signal) return;
     const text = [
@@ -122,7 +177,7 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
       `Entry Price: $${signal.entryPrice.toFixed(2)}`,
       `Take Profit (TP): $${signal.tpPrice.toFixed(2)}`,
       `Stop Loss (SL): $${signal.slPrice.toFixed(2)}`,
-      `Lot Size (Min 0.01): ${signal.standardLots.toFixed(2)} Lots (${signal.positionSizeOz.toFixed(0)} oz)`,
+      `Lot Size (Min 0.01): ${displayLots.toFixed(2)} Lots (${displayOz.toFixed(0)} oz)`,
     ].join('\n');
 
     try {
@@ -147,7 +202,11 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
     }
     setIsPushingTrade(true);
     setPushNotice(null);
-    const res = await onPushTradeToExness(signal);
+    const res = await onPushTradeToExness({
+      ...signal,
+      standardLots: displayLots,
+      positionSizeOz: displayOz,
+    });
     setIsPushingTrade(false);
     setPushNotice({
       ok: res.ok,
@@ -159,10 +218,10 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
   };
 
   const potentialWinDollars = signal
-    ? Math.abs(signal.tpPrice - signal.entryPrice) * signal.positionSizeOz
+    ? Math.abs(signal.tpPrice - signal.entryPrice) * displayOz
     : 0;
   const riskDollars = signal
-    ? Math.abs(signal.entryPrice - signal.slPrice) * signal.positionSizeOz
+    ? Math.abs(signal.entryPrice - signal.slPrice) * displayOz
     : 0;
 
   // Ensure select value always stays valid if a manually selected engine is filtered out on a different timeframe
@@ -303,17 +362,31 @@ export const SignalHeroCard: React.FC<SignalHeroCardProps> = ({
             <div className="bg-[#0B0E14] border border-white/[0.07] rounded-md px-3 sm:px-3.5 py-2.5">
               <div className="flex items-center justify-between text-[11px] text-slate-400 gap-1">
                 <span className="truncate">
-                  {settings.lotSizingMode === 'manual_lot'
-                    ? 'Manual Lots'
-                    : `Lots (${settings.riskPercent}% · Min 0.01)`}
+                  {exnessLotMode === 'fixed'
+                    ? 'Exness Fixed Lots'
+                    : settings.lotSizingMode === 'manual_lot'
+                      ? 'Manual Lots'
+                      : liveSizing.usingLiveBrokerEq
+                        ? `MT5 Auto (${settings.riskPercent}% Eq)`
+                        : `Lots (${settings.riskPercent}% · Min 0.01)`}
                 </span>
                 <TrendingUp className="w-3 h-3 text-[#E5B94E] shrink-0" />
               </div>
               <div className="font-mono tabular-nums text-base sm:text-lg font-bold text-[#F5D88B] mt-0.5">
-                {fmtLots(signal.standardLots)} Lots
+                {fmtLots(displayLots)} Lots
               </div>
               <div className="text-[11px] font-mono tabular-nums mt-0.5 flex items-center gap-1 truncate">
-                <span className="text-slate-400">{fmtOz(signal.positionSizeOz)} oz</span>
+                {liveSizing.cappedByMax ? (
+                  <span className="text-amber-400 font-semibold">
+                    Capped @ {exnessMaxLots.toFixed(2)}L
+                  </span>
+                ) : liveSizing.usingLiveBrokerEq && liveBrokerEquity ? (
+                  <span className="text-emerald-400/90">
+                    Eq ${liveBrokerEquity.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                  </span>
+                ) : (
+                  <span className="text-slate-400">{fmtOz(displayOz)} oz</span>
+                )}
                 <span className="text-slate-600">·</span>
                 <span className="text-emerald-400 font-semibold">
                   +{rrRatio.toFixed(2)}:1 R:R
