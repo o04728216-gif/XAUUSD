@@ -1,9 +1,15 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Download,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   OctagonAlert,
   Play,
@@ -18,6 +24,14 @@ import type { RrMode, SignalRecord, Timeframe } from '../types/strategy';
 import { calculateEquityRiskLots } from '../engine/signalEngine';
 
 export type ExecutionMode = 'live_exness' | 'practice';
+export type BridgeMode = 'ea_bridge' | 'docker_sidecar' | 'practice' | 'waiting_ea';
+
+export interface BrokerLiveQuote {
+  symbol: string;
+  bid: number;
+  ask: number;
+  updatedAt: number;
+}
 
 export interface BrokerAccountInfo {
   balance: number;
@@ -69,12 +83,19 @@ export interface ExecutionLogEntry {
 
 export interface AutoTraderStatus {
   executionMode: ExecutionMode;
+  bridgeMode?: BridgeMode;
   armed: boolean;
   connected: boolean;
   connectionLabel: string;
   passcodeRequired: boolean;
   hasExnessCreds: boolean;
   persistedOnDisk?: boolean;
+  eaConnected?: boolean;
+  eaLastSeenAt?: number | null;
+  eaTradeAllowed?: boolean;
+  eaQuote?: BrokerLiveQuote | null;
+  eaBridgeKeyPreview?: string;
+  sidecarConfigured?: boolean;
   maskedLogin: string;
   server: string;
   platform: 'mt5' | 'mt4';
@@ -142,6 +163,8 @@ interface ExnessAutoTraderModalProps {
   startingBalance: number;
   onSwitchMode: (mode: ExecutionMode) => Promise<{ ok: boolean; error?: string }>;
   onConfirmConnection: () => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onDownloadEa: (platform: 'mt5' | 'mt4') => Promise<{ ok: boolean; error?: string }>;
+  onRotateBridgeKey: () => Promise<{ ok: boolean; message?: string; error?: string }>;
   onManualPushTrade: (sig: SignalRecord) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onClosePosition: (ticket: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onResetPractice: (startingBalance: number) => Promise<{ ok: boolean; message?: string; error?: string }>;
@@ -190,6 +213,8 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
   startingBalance,
   onSwitchMode,
   onConfirmConnection,
+  onDownloadEa,
+  onRotateBridgeKey,
   onManualPushTrade,
   onClosePosition,
   onResetPractice,
@@ -198,8 +223,10 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
   onKillSwitch,
 }) => {
   const [showPassword, setShowPassword] = useState(false);
+  const [showEaOption, setShowEaOption] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
   const [busyAction, setBusyAction] = useState<
-    'mode' | 'confirm' | 'push' | 'arm' | 'disarm' | 'kill' | 'close' | 'reset' | null
+    'mode' | 'confirm' | 'download' | 'rotate' | 'push' | 'arm' | 'disarm' | 'kill' | 'close' | 'reset' | null
   >(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -207,6 +234,44 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
 
   const isBusy = busyAction !== null;
   const isPractice = form.executionMode === 'practice';
+  const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  const handleCopyUrl = async () => {
+    if (!appOrigin) return;
+    try {
+      await navigator.clipboard.writeText(appOrigin);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      // Ignore clipboard permission fallback
+    }
+  };
+
+  const handleDownload = async (platform: 'mt5' | 'mt4') => {
+    setBusyAction('download');
+    setFeedback(null);
+    const res = await onDownloadEa(platform);
+    setBusyAction(null);
+    setFeedback({
+      ok: res.ok,
+      text: res.ok
+        ? `Downloaded AurumExnessBridge.${platform === 'mt4' ? 'mq4' : 'mq5'} with your App URL & Bridge Key pre-filled! Drop it in ${platform.toUpperCase()} Experts folder to connect forever.`
+        : res.error ?? 'Could not download connector file.',
+    });
+  };
+
+  const handleRotateKey = async () => {
+    setBusyAction('rotate');
+    setFeedback(null);
+    const res = await onRotateBridgeKey();
+    setBusyAction(null);
+    setFeedback({
+      ok: res.ok,
+      text: res.ok
+        ? res.message ?? 'Bridge key rotated. Re-download the EA file.'
+        : res.error ?? 'Could not rotate bridge key.',
+    });
+  };
 
   const handleModeChange = async (nextMode: ExecutionMode) => {
     onChangeForm({ ...form, executionMode: nextMode });
@@ -228,7 +293,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
       ok: res.ok,
       text: res.ok
         ? res.message ?? 'Connected to your Exness account!'
-        : res.error ?? 'Could not connect. Check your Exness Server, Login, and Trading Password.',
+        : res.error ?? 'Waiting for MetaTrader 5 EA heartbeat.',
     });
   };
 
@@ -346,7 +411,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
               Exness Auto-Trader
             </h2>
             <p className="text-[11px] text-slate-400 mt-0.5">
-              Connect your Exness Trial or Real account directly right here using only your Server, Login, and Password.
+              Connect your Exness Trial or Real account using your Server, Login, and Password — 100% free forever with zero trials.
             </p>
           </div>
           <button
@@ -373,7 +438,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Exness Account (Direct)
+              Exness MT5/MT4 (100% Free)
             </button>
             <button
               type="button"
@@ -414,16 +479,16 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   {isPractice
                     ? 'Practice Account Connected · Live XAU/USD'
                     : status.connected
-                      ? `Exness Connected · ${status.accountInfo?.server ?? status.server}`
+                      ? `Exness Connected (100% Free Forever) · ${status.accountInfo?.server ?? status.server}`
                       : status.connectionLabel}
                 </span>
               </div>
               <div className="text-[11px] text-slate-400">
                 {isPractice
                   ? `Simulated account on live Forex XAU/USD · Auto-Trade ${status.armed ? 'ON' : 'OFF'}`
-                  : status.hasExnessCreds
-                    ? `Account ${status.maskedLogin} · ${status.symbol} · Auto-Trade ${status.armed ? 'ON' : 'OFF'}`
-                    : 'Enter your Exness Server, Account Login, and Trading Password below.'}
+                  : status.connected
+                    ? `Account ${status.maskedLogin || 'Live'} · ${status.symbol} · Auto-Trade ${status.armed ? 'ON' : 'OFF'}`
+                    : 'Enter your Exness Server, Login & Password below and click Confirm Exness Connection.'}
               </div>
             </div>
 
@@ -433,6 +498,16 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                 : `Today: ${status.dailyTradesCount}/${status.maxDailyTrades} trades`}
             </div>
           </div>
+
+          {/* Algo Trading OFF warning if MT5 connected with button disabled */}
+          {!isPractice && status.eaConnected && status.eaTradeAllowed === false && (
+            <div className="px-3.5 py-2.5 rounded-md border bg-amber-950/35 border-amber-500/40 text-amber-200 flex items-start gap-2 text-xs">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+              <span>
+                Your Exness MT5 is connected, but <strong>Algo Trading</strong> is turned OFF in MetaTrader 5. Click the green <strong>Algo Trading</strong> button at the top of MT5 so orders can execute.
+              </span>
+            </div>
+          )}
 
           {/* Live Balance Strip (Real Exness Balance when connected, or Practice Balance) */}
           {status.accountInfo && status.connected && (
@@ -459,6 +534,17 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   </div>
                 </div>
               </div>
+
+              {!isPractice && status.eaQuote && (
+                <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-300">
+                  <span>
+                    Live Broker Feed ({status.eaQuote.symbol}): Bid ${status.eaQuote.bid.toFixed(2)} · Ask ${status.eaQuote.ask.toFixed(2)}
+                  </span>
+                  <span className="text-emerald-400">
+                    Spread ${(status.eaQuote.ask - status.eaQuote.bid).toFixed(2)}
+                  </span>
+                </div>
+              )}
 
               {isPractice && (
                 <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
@@ -536,18 +622,30 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
             </div>
           )}
 
-          {/* ONLY 3 Simple Exness Fields (Zero MetaApi / Zero Technical Jargon!) */}
+          {/* Direct 3-Field Exness Login (100% Free Forever Built-In MT5 Engine — Zero Paid APIs / Trials) */}
           {!isPractice && (
             <div className="space-y-3 bg-[#0D1119] border border-white/[0.08] rounded-lg p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-[11px] font-semibold uppercase tracking-wide text-[#E5B94E]">
-                  Your Exness Login Details
+                  Exness Account Details
                 </div>
-                {status.hasExnessCreds && (
-                  <span className="text-[11px] text-emerald-400 font-medium">
-                    Saved securely &amp; retained across deploys
-                  </span>
-                )}
+                <span
+                  className={`text-[11px] font-medium ${
+                    status.sidecarConfigured || status.eaConnected || status.hasExnessCreds
+                      ? 'text-emerald-400'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {status.sidecarConfigured && status.connected
+                    ? 'Built-In Free MT5 Connected'
+                    : status.sidecarConfigured
+                      ? 'Built-In Free MT5 Engine Active'
+                      : status.eaConnected
+                        ? 'Free Forever EA Connected'
+                        : status.hasExnessCreds
+                          ? 'Saved securely across deploys'
+                          : '100% Free Forever · Zero Trials'}
+                </span>
               </div>
 
               <div className="space-y-1">
@@ -560,7 +658,7 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                   list="exness-server-suggestions"
                   value={form.server}
                   onChange={(e) => onChangeForm({ ...form, server: e.target.value })}
-                  placeholder="e.g. Exness-MT5Trial10"
+                  placeholder="e.g. Exness-MT5Trial10 or Exness-MT5Real14"
                   autoComplete="off"
                   className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
                 />
@@ -582,12 +680,11 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                     inputMode="numeric"
                     value={form.login}
                     onChange={(e) => onChangeForm({ ...form, login: e.target.value })}
-                    placeholder={status.maskedLogin ? `Saved (${status.maskedLogin})` : 'Your MT5 / MT4 login number'}
+                    placeholder={status.maskedLogin ? `Saved (${status.maskedLogin})` : 'MT5 login number'}
                     autoComplete="off"
                     className="w-full px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
                   />
                 </div>
-
                 <div className="space-y-1">
                   <label htmlFor="exness-password-input" className="text-slate-300 font-medium block">
                     Trading Password
@@ -598,15 +695,15 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                       type={showPassword ? 'text' : 'password'}
                       value={form.password}
                       onChange={(e) => onChangeForm({ ...form, password: e.target.value })}
-                      placeholder={status.hasExnessCreds ? 'Saved securely on server' : 'Your Exness password'}
+                      placeholder={status.hasExnessCreds ? 'Saved securely' : 'Exness password'}
                       autoComplete="new-password"
-                      className="w-full pl-3 pr-11 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
+                      className="w-full pl-3 pr-10 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 bg-[#090C10] border border-white/[0.12] rounded-md text-base sm:text-xs text-white font-mono placeholder:text-slate-600 focus:outline-none focus:border-[#E5B94E]"
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-300"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 p-2 sm:p-1.5 text-slate-500 hover:text-slate-300"
                     >
                       {showPassword ? <EyeOff className="w-4 h-4 sm:w-3.5 sm:h-3.5" /> : <Eye className="w-4 h-4 sm:w-3.5 sm:h-3.5" />}
                     </button>
@@ -614,24 +711,107 @@ export const ExnessAutoTraderModal: React.FC<ExnessAutoTraderModalProps> = ({
                 </div>
               </div>
 
-              {/* Direct Confirm Connection Button */}
               <button
                 type="button"
                 onClick={handleConfirm}
                 disabled={isBusy}
-                className="w-full flex items-center justify-center gap-2 px-4 py-3 sm:py-2.5 min-h-[46px] sm:min-h-0 rounded-md font-semibold text-sm sm:text-xs bg-[#181E2B] hover:bg-[#222B3D] text-white border border-white/[0.14] transition-colors disabled:opacity-50"
+                className="w-full flex items-center justify-center gap-2 px-4 py-3 sm:py-2.5 min-h-[46px] sm:min-h-0 rounded-md font-semibold text-sm sm:text-xs bg-[#E5B94E] hover:bg-[#F0C968] text-[#090C10] transition-colors disabled:opacity-50"
               >
                 {busyAction === 'confirm' ? (
-                  <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin text-[#E5B94E]" />
+                  <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
-                  <PlugZap className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#E5B94E]" />
+                  <PlugZap className="w-4 h-4" />
                 )}
                 <span>
-                  {busyAction === 'confirm'
-                    ? 'Connecting Directly to Exness...'
-                    : 'Confirm Exness Connection'}
+                  {busyAction === 'confirm' ? 'Connecting to Exness...' : 'Confirm Exness Connection'}
                 </span>
               </button>
+
+              {/* Collapsible Fallback: Free Desktop / VPS MT5 EA (for single-container deploys without Docker Compose) */}
+              <div className="pt-2 border-t border-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => setShowEaOption((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 text-[11px] text-slate-400 hover:text-slate-200 transition-colors py-1"
+                >
+                  <span>Single-container deploy? Optional Desktop / VPS MT5 EA Connector</span>
+                  {showEaOption ? (
+                    <ChevronUp className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                  )}
+                </button>
+
+                {showEaOption && (
+                  <div className="mt-2.5 space-y-2.5 pt-2 border-t border-white/[0.06]">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleDownload('mt5')}
+                        disabled={isBusy}
+                        className="flex-1 flex items-center justify-center gap-2 px-3 py-2 min-h-[42px] sm:min-h-0 rounded-md font-semibold text-xs bg-[#181E2B] hover:bg-[#222B3D] text-white border border-white/[0.12] transition-colors disabled:opacity-50"
+                      >
+                        {busyAction === 'download' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E5B94E]" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5 text-[#E5B94E]" />
+                        )}
+                        <span>Download Free MT5 Connector (.mq5)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownload('mt4')}
+                        disabled={isBusy}
+                        className="px-3 py-2 min-h-[42px] sm:min-h-0 rounded-md font-semibold text-xs bg-[#090C10] hover:bg-[#181E2B] text-slate-300 border border-white/[0.1] transition-colors disabled:opacity-50"
+                      >
+                        MT4 (.mq4)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRotateKey}
+                        disabled={isBusy}
+                        title="Generate a fresh private Bridge Key"
+                        className="inline-flex items-center justify-center gap-1 px-2.5 py-2 min-h-[42px] sm:min-h-0 rounded-md font-semibold text-xs bg-[#090C10] hover:bg-[#181E2B] text-slate-400 border border-white/[0.1] transition-colors disabled:opacity-50"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        <span>New Key</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        readOnly
+                        value={appOrigin}
+                        aria-label="App URL for MT5 WebRequest allowlist"
+                        className="flex-1 px-2.5 py-1.5 bg-[#090C10] border border-white/[0.1] rounded-md text-[11px] text-emerald-300 font-mono focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCopyUrl}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#181E2B] hover:bg-[#222B3D] border border-white/[0.12] text-[11px] font-semibold text-white transition-colors shrink-0"
+                      >
+                        {copiedUrl ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3 text-[#E5B94E]" />
+                            <span>Copy URL</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Allow the URL above in MT5 <strong className="text-slate-200">Tools → Options → Expert Advisors</strong>, drop{' '}
+                      <code className="text-emerald-300">AurumExnessBridge.mq5</code> into <strong className="text-slate-200">MQL5 → Experts</strong>, press <strong className="text-slate-200">F7</strong>, and drag onto <strong className="text-slate-200">XAUUSDm</strong>.
+                    </p>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

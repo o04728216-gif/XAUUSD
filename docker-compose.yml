@@ -1,11 +1,15 @@
+# 100% Free Forever Out-Of-The-Box Coolify Stack
+# Deploy this repository in Coolify using "Docker Compose" Build Pack.
+# Includes your official MetaTrader 5 terminal + bridge + web app on a private network:
+# just type Exness Server + Login + Password in the app and connect forever ($0 third-party fees).
 services:
   aurum-app:
     build:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
-    ports:
-      - "3000:3000"
+    expose:
+      - "3000"
     environment:
       - NODE_ENV=production
       - PORT=3000
@@ -18,12 +22,12 @@ services:
       - EXNESS_PASSWORD=${EXNESS_PASSWORD:-}
       - EXNESS_SYMBOL=${EXNESS_SYMBOL:-XAUUSDm}
       - AUTOTRADER_ENABLED=${AUTOTRADER_ENABLED:-false}
-      - AUTOTRADER_MAX_LOTS=${AUTOTRADER_MAX_LOTS:-0.05}
+      - AUTOTRADER_MAX_LOTS=${AUTOTRADER_MAX_LOTS:-20}
       - AUTOTRADER_MAX_OPEN=${AUTOTRADER_MAX_OPEN:-1}
       - AUTOTRADER_MAX_DAILY_TRADES=${AUTOTRADER_MAX_DAILY_TRADES:-0}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
-      - ALERT_TIMEFRAME=${ALERT_TIMEFRAME:-5m}
+      - ALERT_TIMEFRAME=${ALERT_TIMEFRAME:-1m}
       - ALERT_RR_MODE=${ALERT_RR_MODE:-high_winrate}
     volumes:
       - aurum_data:/app/data
@@ -39,12 +43,31 @@ services:
     restart: unless-stopped
     environment:
       - PORT=8000
+      - MT5_HOST=mt5-terminal
+      - MT5_PORT=8001
       - MT5_BRIDGE_SECRET=${MT5_BRIDGE_SECRET:-}
+    depends_on:
+      - mt5-terminal
+    networks:
+      - aurum-internal
+
+  mt5-terminal:
+    build:
+      context: ./mt5-terminal
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      - CUSTOM_USER=${MT5_VNC_USER:-admin}
+      - PASSWORD=${MT5_VNC_PASSWORD:-}
+    volumes:
+      - mt5_config:/config
     networks:
       - aurum-internal
 
 volumes:
   aurum_data:
+  mt5_config:
 
 networks:
   aurum-internal:

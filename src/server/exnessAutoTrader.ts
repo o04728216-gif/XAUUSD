@@ -12,6 +12,7 @@ export interface LiveRiskSizingInput {
 
 export type ExnessPlatform = 'mt5' | 'mt4';
 export type ExecutionMode = 'live_exness' | 'practice';
+export type BridgeMode = 'ea_bridge' | 'docker_sidecar' | 'practice' | 'waiting_ea';
 
 export interface BrokerAccountInfo {
   balance: number;
@@ -24,6 +25,13 @@ export interface BrokerAccountInfo {
   platform: ExnessPlatform;
   connected: boolean;
   isPractice?: boolean;
+  updatedAt: number;
+}
+
+export interface BrokerLiveQuote {
+  symbol: string;
+  bid: number;
+  ask: number;
   updatedAt: number;
 }
 
@@ -63,12 +71,19 @@ export interface ExecutionLogEntry {
 
 export interface PublicAutoTraderStatus {
   executionMode: ExecutionMode;
+  bridgeMode: BridgeMode;
   armed: boolean;
   connected: boolean;
   connectionLabel: string;
   passcodeRequired: boolean;
   hasExnessCreds: boolean;
   persistedOnDisk: boolean;
+  eaConnected: boolean;
+  eaLastSeenAt: number | null;
+  eaTradeAllowed: boolean;
+  eaQuote: BrokerLiveQuote | null;
+  eaBridgeKeyPreview: string;
+  sidecarConfigured: boolean;
   maskedLogin: string;
   server: string;
   platform: ExnessPlatform;
@@ -86,13 +101,48 @@ export interface PublicAutoTraderStatus {
   executions: ExecutionLogEntry[];
 }
 
-const MT5_DIRECT_BASE = 'https://mt5.mtapi.io';
-const MT4_DIRECT_BASE = 'https://mt4.mtapi.io';
+export interface EaCommandPayload {
+  commandId: string;
+  type: 'OPEN' | 'CLOSE' | 'CLOSE_ALL';
+  symbol?: string;
+  direction?: 'BUY' | 'SELL';
+  lots?: number;
+  tpPrice?: number;
+  slPrice?: number;
+  targetTpDist?: number;
+  targetSlDist?: number;
+  maxOpenPositions?: number;
+  isAuto?: number;
+  magic?: number;
+  comment?: string;
+  ticket?: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface EaAckResult {
+  commandId: string;
+  ok: boolean;
+  ticket: string;
+  fillPrice: number;
+  tpPrice: number;
+  slPrice: number;
+  closedCount: number;
+  message: string;
+}
+
+interface QueuedEaCommand {
+  payload: EaCommandPayload;
+  dispatched: boolean;
+  resolve: (ack: EaAckResult) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
 
 const EXNESS_LOGIN_RE = /^\d{4,14}$/;
 const EXNESS_SERVER_RE = /^[A-Za-z0-9._-]{3,64}$/;
 const EXNESS_SYMBOL_RE = /^[A-Za-z0-9._#-]{3,24}$/;
 const MAGIC_NUMBER = 77088;
+const EA_HEARTBEAT_TTL_MS = 18_000;
 
 function timingSafeMatch(a: string, b: string): boolean {
   if (!a || !b) return false;
@@ -108,6 +158,11 @@ function maskLogin(login: string): string {
   return `${'*'.repeat(clean.length - 4)}${clean.slice(-4)}`;
 }
 
+function maskBridgeKey(key: string): string {
+  if (key.length <= 10) return '••••••••';
+  return `${key.slice(0, 6)}••••••••${key.slice(-4)}`;
+}
+
 function roundLot(raw: number): number {
   const clamped = Math.max(0.01, Math.min(50, Math.round(raw * 100) / 100));
   return Number(clamped.toFixed(2));
@@ -118,7 +173,7 @@ function todayUtcKey(): string {
 }
 
 /**
- * Resolves optional private Coolify MT5 sidecar URL strictly from server process.env (never user input).
+ * Resolves optional private self-hosted Docker MT5 sidecar URL strictly from server process.env (never user input).
  */
 function getInternalSidecarBase(): string | null {
   const raw = (process.env.MT5_BRIDGE_URL ?? '').trim().replace(/\/+$/, '');
@@ -136,45 +191,27 @@ function getInternalSidecarBase(): string | null {
   }
 }
 
-function parseMtApiError(rawText: string, fallback: string): string {
-  try {
-    const parsed = JSON.parse(rawText) as { message?: string; code?: string };
-    const code = String(parsed.code ?? '').toUpperCase();
-    const msg = String(parsed.message ?? '').trim();
-    if (code.includes('INVALID_ACCOUNT') || msg.includes('INVALID_ACCOUNT')) {
-      return 'Exness rejected your Account Login or Trading Password. Double-check your Exness Server, Login, and Trading Password (not Investor Password).';
-    }
-    if (code.includes('NO_CONNECTION') || msg.includes('NO_CONNECTION')) {
-      return 'Could not reach that Exness server right now. Check the exact Exness Server name and try again.';
-    }
-    if (msg) {
-      // Strip internal parenthetical debug codes or stack traces
-      return msg.split('\n')[0].slice(0, 220);
-    }
-  } catch {
-    // Plain text response
-  }
-  const clean = rawText.trim().split('\n')[0];
-  return clean && clean.length < 200 ? clean : fallback;
-}
-
-function isGoldSymbol(sym: string): boolean {
-  const u = sym.toUpperCase();
-  return u.includes('XAU') || u.includes('GOLD');
+function sanitizeShortText(val: unknown, maxLen: number): string {
+  if (typeof val !== 'string') return '';
+  return val.replace(/[\r\n\t]/g, ' ').trim().slice(0, maxLen);
 }
 
 class ExnessAutoTraderManager {
-  // Credentials live strictly in server memory, encrypted vault, or process.env — NEVER hardcoded, NEVER returned to browser
+  // Optional self-hosted sidecar credentials (live strictly in server memory, encrypted vault, or process.env)
   private login = '';
   private password = '';
   private server = '';
   private platform: ExnessPlatform = 'mt5';
   private symbol = 'XAUUSDm';
 
-  private sidecarSecret = (process.env.MT5_BRIDGE_SECRET ?? '').trim();
+  // 100% Free Forever Self-Hosted EA Direct Bridge key (persisted across every deploy in encrypted vault)
+  private eaBridgeKey = '';
+  private eaLastHeartbeatAt: number | null = null;
+  private eaTradeAllowed = true;
+  private eaQuote: BrokerLiveQuote | null = null;
+  private pendingCommands = new Map<string, QueuedEaCommand>();
 
-  // Direct MT5/MT4 session token (never exposed to browser)
-  private mtApiSessionId = '';
+  private sidecarSecret = (process.env.MT5_BRIDGE_SECRET ?? '').trim();
   private lastLiveRefreshAt = 0;
   private isRefreshingLive = false;
   private lastKeepAliveAttemptAt = 0;
@@ -183,7 +220,7 @@ class ExnessAutoTraderManager {
   private executionMode: ExecutionMode = 'live_exness';
   private armed = false;
   private connected = false;
-  private connectionLabel = 'Not Connected';
+  private connectionLabel = 'Ready · Connect Free MT5 EA';
   private persistedOnDisk = false;
 
   private lotMode: 'strategy' | 'fixed' = 'strategy';
@@ -197,7 +234,7 @@ class ExnessAutoTraderManager {
   private dailyKey = todayUtcKey();
   private dailyTradesCount = 0;
 
-  // Live Exness open positions synced directly from broker
+  // Live Exness open positions synced directly from user's MT5 terminal or self-hosted sidecar
   private liveOpenPositions: OpenPositionInfo[] = [];
 
   // Built-in Live XAU/USD Practice Account (simulated option)
@@ -243,7 +280,6 @@ class ExnessAutoTraderManager {
       if (typeof saved.maxLots === 'number' && Number.isFinite(saved.maxLots)) {
         const legacyUnmodifiedCap = saved.maxLots <= 0.05 && saved.maxLotsCustomized !== true;
         if (legacyUnmodifiedCap) {
-          // Auto-upgrade old buggy 0.05 default cap so auto-risk lots (e.g. 0.13) are never silently chopped to 0.05
           this.maxLots = 20;
           this.maxLotsCustomized = false;
         } else {
@@ -268,12 +304,25 @@ class ExnessAutoTraderManager {
       if (typeof saved.armed === 'boolean') {
         this.armed = saved.armed;
       }
-      if (this.hasExnessCreds()) {
+      if (typeof saved.eaBridgeKey === 'string' && /^[A-Za-z0-9_-]{24,128}$/.test(saved.eaBridgeKey.trim())) {
+        this.eaBridgeKey = saved.eaBridgeKey.trim();
+      }
+      if (this.hasExnessCreds() || Boolean(this.eaBridgeKey)) {
         this.persistedOnDisk = true;
       }
     }
 
     // 2. Apply non-empty Coolify/server env vars as overrides (never erasing saved vault credentials!)
+    const envBridgeKey = (process.env.EXNESS_EA_BRIDGE_KEY ?? '').trim();
+    if (envBridgeKey.length >= 24) {
+      this.eaBridgeKey = envBridgeKey;
+    }
+
+    if (!this.eaBridgeKey) {
+      this.eaBridgeKey = crypto.randomBytes(24).toString('hex');
+      this.persistConfig();
+    }
+
     const envLogin = (process.env.EXNESS_LOGIN ?? '').trim();
     const envPass = (process.env.EXNESS_PASSWORD ?? '').trim();
     const envServer = (process.env.EXNESS_SERVER ?? '').trim();
@@ -306,25 +355,21 @@ class ExnessAutoTraderManager {
       this.maxDailyTrades = Math.max(0, Math.min(10_000, Math.floor(Number(rawDaily))));
     }
 
-    const envHasAllExness =
-      Boolean(envLogin && EXNESS_LOGIN_RE.test(envLogin)) &&
-      Boolean(envPass && envPass.length >= 4) &&
-      Boolean(envServer && EXNESS_SERVER_RE.test(envServer));
     const envAutoTradeFlag = (process.env.AUTOTRADER_ENABLED ?? '').trim().toLowerCase();
-
-    if (envAutoTradeFlag === 'true' && (this.executionMode === 'practice' || this.hasExnessCreds())) {
+    if (envAutoTradeFlag === 'true') {
       this.armed = true;
-    } else if (envAutoTradeFlag !== 'false' && envHasAllExness && saved?.armed === undefined) {
-      // Single-deploy out-of-the-box: auto-arm when Exness credentials are configured via Coolify env vars
-      this.armed = true;
+    } else if (envAutoTradeFlag === 'false' && saved?.armed === undefined) {
+      this.armed = false;
     }
 
     if (this.executionMode === 'practice') {
       this.connected = true;
       this.connectionLabel = 'Practice Connected · Live XAU/USD';
       this.accountInfo = this.buildPracticeAccountInfo();
-    } else if (this.hasExnessCreds()) {
-      this.connectionLabel = `Saved · ${this.server}`;
+    } else if (getInternalSidecarBase() && this.hasExnessCreds()) {
+      this.connectionLabel = `Self-Hosted Sidecar Ready · ${this.server}`;
+    } else {
+      this.connectionLabel = 'Waiting for Free MT5 EA Bridge';
     }
   }
 
@@ -344,8 +389,9 @@ class ExnessAutoTraderManager {
       maxDailyTrades: this.maxDailyTrades,
       practiceStartingBalance: this.practiceStartingBalance,
       armed: this.armed,
+      eaBridgeKey: this.eaBridgeKey,
     });
-    if (saved && this.hasExnessCreds()) {
+    if (saved) {
       this.persistedOnDisk = true;
     }
   }
@@ -364,6 +410,34 @@ class ExnessAutoTraderManager {
     return timingSafeMatch((provided ?? '').trim(), required);
   }
 
+  public verifyEaBridgeKey(provided: string | undefined): boolean {
+    if (!this.eaBridgeKey) return false;
+    return timingSafeMatch((provided ?? '').trim(), this.eaBridgeKey);
+  }
+
+  public getEaBridgeKey(): string {
+    return this.eaBridgeKey;
+  }
+
+  public rotateEaBridgeKey(): string {
+    this.eaBridgeKey = crypto.randomBytes(24).toString('hex');
+    this.eaLastHeartbeatAt = null;
+    this.eaQuote = null;
+    if (this.executionMode === 'live_exness' && !getInternalSidecarBase()) {
+      this.connected = false;
+      this.connectionLabel = 'Bridge Key Rotated · Re-download EA';
+    }
+    this.persistConfig();
+    return this.eaBridgeKey;
+  }
+
+  public isEaBridgeLive(): boolean {
+    return (
+      this.eaLastHeartbeatAt !== null &&
+      Date.now() - this.eaLastHeartbeatAt <= EA_HEARTBEAT_TTL_MS
+    );
+  }
+
   public hasExnessCreds(): boolean {
     return (
       EXNESS_LOGIN_RE.test(this.login) &&
@@ -372,8 +446,18 @@ class ExnessAutoTraderManager {
     );
   }
 
-  private getDirectBase(): string {
-    return this.platform === 'mt4' ? MT4_DIRECT_BASE : MT5_DIRECT_BASE;
+  public hasActiveLiveConnection(): boolean {
+    if (this.executionMode === 'practice') return true;
+    if (this.isEaBridgeLive()) return true;
+    if (getInternalSidecarBase() && this.hasExnessCreds() && this.connected) return true;
+    return false;
+  }
+
+  private resolveBridgeMode(): BridgeMode {
+    if (this.executionMode === 'practice') return 'practice';
+    if (this.isEaBridgeLive()) return 'ea_bridge';
+    if (getInternalSidecarBase() && this.hasExnessCreds()) return 'docker_sidecar';
+    return 'waiting_ea';
   }
 
   private resetDailyCounterIfNeeded(): void {
@@ -393,6 +477,213 @@ class ExnessAutoTraderManager {
     this.executions.unshift(record);
     if (this.executions.length > 50) this.executions.pop();
     return record;
+  }
+
+  /**
+   * Receives 1-second live telemetry from the user's 100% Free Forever AurumExnessBridge.mq5/.mq4 EA
+   * and returns any queued trade/close commands immediately in the same HTTP round-trip!
+   */
+  public handleEaHeartbeat(raw: Record<string, unknown>): {
+    ok: true;
+    serverTime: number;
+    commands: EaCommandPayload[];
+  } {
+    const now = Date.now();
+    this.eaLastHeartbeatAt = now;
+
+    const platform = raw.platform === 'mt4' ? 'mt4' : 'mt5';
+    const loginStr = sanitizeShortText(raw.login, 20);
+    const serverStr = sanitizeShortText(raw.server, 64);
+    const brokerStr = sanitizeShortText(raw.broker, 64) || 'Exness';
+    const currencyStr = sanitizeShortText(raw.currency, 12) || 'USD';
+    const symbolStr = sanitizeShortText(raw.symbol, 24);
+
+    if (EXNESS_LOGIN_RE.test(loginStr)) this.login = loginStr;
+    if (EXNESS_SERVER_RE.test(serverStr)) this.server = serverStr;
+    this.platform = platform;
+    if (EXNESS_SYMBOL_RE.test(symbolStr)) {
+      this.symbol = symbolStr;
+    }
+
+    const balance = Number(raw.balance);
+    const equity = Number(raw.equity);
+    const freeMargin = Number(raw.freeMargin);
+    const leverage = Number(raw.leverage);
+
+    const safeBal = Number.isFinite(balance) && balance >= 0 ? Number(balance.toFixed(2)) : 0;
+    const safeEq = Number.isFinite(equity) && equity >= 0 ? Number(equity.toFixed(2)) : safeBal;
+    const safeFree = Number.isFinite(freeMargin) && freeMargin >= 0 ? Number(freeMargin.toFixed(2)) : safeEq;
+    const safeLev = Number.isFinite(leverage) && leverage >= 0 ? Math.floor(leverage) : 0;
+
+    this.eaTradeAllowed = raw.tradeAllowed !== false;
+
+    const bid = Number(raw.bid);
+    const ask = Number(raw.ask);
+    if (Number.isFinite(bid) && bid > 100 && Number.isFinite(ask) && ask > 100) {
+      this.eaQuote = {
+        symbol: this.symbol,
+        bid: Number(bid.toFixed(3)),
+        ask: Number(ask.toFixed(3)),
+        updatedAt: now,
+      };
+    }
+
+    const parsedPositions: OpenPositionInfo[] = [];
+    if (Array.isArray(raw.positions)) {
+      for (const item of raw.positions.slice(0, 50)) {
+        if (!item || typeof item !== 'object') continue;
+        const p = item as Record<string, unknown>;
+        const ticket = sanitizeShortText(String(p.ticket ?? ''), 24);
+        const dir = p.direction === 'SELL' ? 'SELL' : p.direction === 'BUY' ? 'BUY' : null;
+        if (!ticket || !dir) continue;
+        const sym = sanitizeShortText(p.symbol, 24) || this.symbol;
+        const lots = Number(p.lots);
+        const entryPrice = Number(p.entryPrice);
+        const currentPrice = Number(p.currentPrice);
+        const tpPrice = Number(p.tpPrice);
+        const slPrice = Number(p.slPrice);
+        const floatingPnl = Number(p.floatingPnl);
+        const openedAt = Number(p.openedAt);
+
+        parsedPositions.push({
+          ticket,
+          symbol: sym,
+          direction: dir,
+          lots: Number.isFinite(lots) ? Number(lots.toFixed(2)) : 0.01,
+          entryPrice: Number.isFinite(entryPrice) ? Number(entryPrice.toFixed(2)) : 0,
+          currentPrice: Number.isFinite(currentPrice) ? Number(currentPrice.toFixed(2)) : 0,
+          tpPrice: Number.isFinite(tpPrice) ? Number(tpPrice.toFixed(2)) : 0,
+          slPrice: Number.isFinite(slPrice) ? Number(slPrice.toFixed(2)) : 0,
+          floatingPnl: Number.isFinite(floatingPnl) ? Number(floatingPnl.toFixed(2)) : 0,
+          openedAt: Number.isFinite(openedAt) && openedAt > 0 ? openedAt : now,
+          engineName: sanitizeShortText(p.comment, 40) || 'Exness MT5',
+          timeframe: '1m',
+          isPractice: false,
+        });
+      }
+    }
+
+    this.liveOpenPositions = parsedPositions;
+    this.accountInfo = {
+      balance: safeBal,
+      equity: safeEq,
+      freeMargin: safeFree,
+      currency: currencyStr,
+      leverage: safeLev,
+      broker: brokerStr,
+      server: this.server || 'Exness-MT5',
+      platform,
+      connected: true,
+      isPractice: false,
+      updatedAt: now,
+    };
+    this.lastLiveRefreshAt = now;
+
+    if (this.executionMode === 'live_exness') {
+      this.connected = true;
+      this.connectionLabel = `Connected (Free Forever EA) · ${this.server || 'Exness'}`;
+      this.lastError = this.eaTradeAllowed
+        ? null
+        : 'MT5 is connected, but "Algo Trading" is OFF in MetaTrader 5. Click the green Algo Trading button in MT5 toolbar so trades can execute.';
+    }
+
+    // Collect unexpired, undispatched commands for immediate execution by EA
+    const toDispatch: EaCommandPayload[] = [];
+    for (const [id, entry] of this.pendingCommands.entries()) {
+      if (now > entry.payload.expiresAt) {
+        clearTimeout(entry.timer);
+        this.pendingCommands.delete(id);
+        entry.resolve({
+          commandId: id,
+          ok: false,
+          ticket: '',
+          fillPrice: 0,
+          tpPrice: 0,
+          slPrice: 0,
+          closedCount: 0,
+          message: 'Command expired before MT5 terminal picked it up.',
+        });
+        continue;
+      }
+      if (!entry.dispatched) {
+        entry.dispatched = true;
+        toDispatch.push(entry.payload);
+      }
+    }
+
+    return { ok: true, serverTime: now, commands: toDispatch };
+  }
+
+  /**
+   * Receives immediate execution confirmation from AurumExnessBridge.mq5/.mq4 right after OrderSend/PositionClose.
+   */
+  public handleEaAck(raw: Record<string, unknown>): { ok: boolean } {
+    const commandId = sanitizeShortText(raw.commandId, 64);
+    if (!commandId) return { ok: false };
+
+    const pending = this.pendingCommands.get(commandId);
+    if (!pending) return { ok: true };
+
+    clearTimeout(pending.timer);
+    this.pendingCommands.delete(commandId);
+
+    const ok = raw.ok === true;
+    const ticket = sanitizeShortText(String(raw.ticket ?? ''), 32);
+    const fillPrice = Number(raw.fillPrice);
+    const tpPrice = Number(raw.tpPrice);
+    const slPrice = Number(raw.slPrice);
+    const closedCount = Number(raw.closedCount);
+    const message = sanitizeShortText(raw.message, 220) || (ok ? 'Executed on Exness MT5' : 'Execution failed');
+
+    pending.resolve({
+      commandId,
+      ok,
+      ticket,
+      fillPrice: Number.isFinite(fillPrice) ? Number(fillPrice.toFixed(2)) : 0,
+      tpPrice: Number.isFinite(tpPrice) ? Number(tpPrice.toFixed(2)) : 0,
+      slPrice: Number.isFinite(slPrice) ? Number(slPrice.toFixed(2)) : 0,
+      closedCount: Number.isFinite(closedCount) ? Math.max(0, Math.floor(closedCount)) : 0,
+      message,
+    });
+    return { ok: true };
+  }
+
+  private dispatchEaCommand(
+    cmd: Omit<EaCommandPayload, 'commandId' | 'createdAt' | 'expiresAt'>,
+    timeoutMs = 12_000
+  ): Promise<EaAckResult> {
+    const commandId = `cmd_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const now = Date.now();
+    const payload: EaCommandPayload = {
+      ...cmd,
+      commandId,
+      createdAt: now,
+      expiresAt: now + timeoutMs,
+    };
+
+    return new Promise<EaAckResult>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingCommands.delete(commandId);
+        resolve({
+          commandId,
+          ok: false,
+          ticket: '',
+          fillPrice: 0,
+          tpPrice: 0,
+          slPrice: 0,
+          closedCount: 0,
+          message:
+            'Timed out waiting for Exness MT5 EA Bridge. Make sure MetaTrader 5 is open with AurumExnessBridge attached and Algo Trading ON.',
+        });
+      }, timeoutMs);
+
+      this.pendingCommands.set(commandId, {
+        payload,
+        dispatched: false,
+        resolve,
+        timer,
+      });
+    });
   }
 
   private buildPracticeAccountInfo(): BrokerAccountInfo {
@@ -551,35 +842,52 @@ class ExnessAutoTraderManager {
       return { ok: true, message: msg };
     }
 
-    // 2. Live Exness MT5 / MT4 ticket via Direct Gateway
     if (!/^\d{1,20}$/.test(ticket)) {
       return { ok: false, message: 'Invalid ticket number.', error: 'Invalid Exness ticket number.' };
     }
 
-    try {
-      const sessionId = await this.ensureDirectMtApiSession();
-      const base = this.getDirectBase();
-      const closePath = this.platform === 'mt4' ? '/OrderClose' : '/OrderCloseSafe';
-      const qs = new URLSearchParams({
-        id: sessionId,
-        ticket,
-        slippage: '30',
-        comment: 'Aurum Close',
-      });
-      const resp = await fetch(`${base}${closePath}?${qs.toString()}`, {
-        signal: AbortSignal.timeout(15_000),
-      });
-      const text = await resp.text();
-      if (resp.status !== 200) {
-        const err = parseMtApiError(text, `Could not close Exness ticket #${ticket}`);
-        return { ok: false, message: err, error: err };
+    // 2. 100% Free Forever EA Bridge
+    if (this.isEaBridgeLive()) {
+      const ack = await this.dispatchEaCommand({ type: 'CLOSE', ticket }, 12_000);
+      if (!ack.ok) {
+        return { ok: false, message: ack.message, error: ack.message };
       }
-      await this.refreshLiveAccountState(true);
-      return { ok: true, message: `Closed live Exness position #${ticket}.` };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : `Failed to close Exness position #${ticket}`;
-      return { ok: false, message: msg, error: msg };
+      this.liveOpenPositions = this.liveOpenPositions.filter((p) => p.ticket !== ticket);
+      return { ok: true, message: ack.message || `Closed live Exness position #${ticket}.` };
     }
+
+    // 3. Optional Self-Hosted Docker Sidecar
+    const sidecarBase = getInternalSidecarBase();
+    if (sidecarBase && this.hasExnessCreds()) {
+      try {
+        const resp = await fetch(`${sidecarBase}/close`, {
+          method: 'POST',
+          headers: this.sidecarHeaders(),
+          body: JSON.stringify({
+            login: this.login,
+            password: this.password,
+            server: this.server,
+            symbol: this.symbol,
+            ticket,
+          }),
+          signal: AbortSignal.timeout(12_000),
+        });
+        const data = (await resp.json().catch(() => null)) as { ok?: boolean; error?: string; message?: string } | null;
+        if (resp.ok && data?.ok) {
+          this.liveOpenPositions = this.liveOpenPositions.filter((p) => p.ticket !== ticket);
+          return { ok: true, message: data.message ?? `Closed live Exness position #${ticket}.` };
+        }
+        return { ok: false, message: data?.error ?? `Could not close #${ticket}`, error: data?.error };
+      } catch {
+        // Fall through
+      }
+    }
+
+    return {
+      ok: false,
+      message: 'Exness MT5 Bridge is offline. Open MetaTrader 5 with AurumExnessBridge attached.',
+      error: 'Exness MT5 Bridge is offline.',
+    };
   }
 
   public resetPracticeAccount(startingBalance?: number): { ok: boolean; message: string } {
@@ -603,14 +911,47 @@ class ExnessAutoTraderManager {
   public getPublicStatus(): PublicAutoTraderStatus {
     this.resetDailyCounterIfNeeded();
     const isPractice = this.executionMode === 'practice';
+    const eaLive = this.isEaBridgeLive();
+    const sidecarConfigured = Boolean(getInternalSidecarBase());
+    const liveConnected = eaLive || (sidecarConfigured && this.connected);
+
+    if (!isPractice && !eaLive && !sidecarConfigured && this.connected) {
+      this.connected = false;
+      this.connectionLabel = 'Waiting for Free MT5 EA Bridge';
+    }
+
+    const label = isPractice
+      ? 'Practice Connected · Live XAU/USD'
+      : sidecarConfigured && this.connected
+        ? `Connected (Built-In Free MT5) · ${this.server}`
+        : eaLive
+          ? `Connected (Free Forever EA) · ${this.server || 'Exness'}`
+          : sidecarConfigured
+            ? this.hasExnessCreds()
+              ? `Built-In Free MT5 Ready · ${this.server}`
+              : 'Built-In Free MT5 Ready · Enter Exness Login'
+            : this.hasExnessCreds()
+              ? 'Saved · Enable Docker Compose MT5 (or EA)'
+              : 'Enter Exness Server, Login & Password';
+
+    const freshQuote =
+      this.eaQuote && Date.now() - this.eaQuote.updatedAt <= 25_000 ? this.eaQuote : null;
+
     return {
       executionMode: this.executionMode,
+      bridgeMode: this.resolveBridgeMode(),
       armed: this.armed,
-      connected: isPractice ? true : this.connected,
-      connectionLabel: isPractice ? 'Practice Connected · Live XAU/USD' : this.connectionLabel,
+      connected: isPractice ? true : liveConnected,
+      connectionLabel: label,
       passcodeRequired: this.isPasscodeRequired(),
       hasExnessCreds: this.hasExnessCreds(),
       persistedOnDisk: this.persistedOnDisk,
+      eaConnected: eaLive,
+      eaLastSeenAt: this.eaLastHeartbeatAt,
+      eaTradeAllowed: this.eaTradeAllowed,
+      eaQuote: liveConnected ? freshQuote : null,
+      eaBridgeKeyPreview: maskBridgeKey(this.eaBridgeKey),
+      sidecarConfigured,
       maskedLogin: maskLogin(this.login),
       server: this.server,
       platform: this.platform,
@@ -623,24 +964,19 @@ class ExnessAutoTraderManager {
       dailyTradesCount: this.dailyTradesCount,
       practiceStartingBalance: this.practiceStartingBalance,
       openPositions: isPractice ? this.practiceOpenPositions : this.liveOpenPositions,
-      accountInfo: isPractice ? this.buildPracticeAccountInfo() : this.accountInfo,
+      accountInfo: isPractice ? this.buildPracticeAccountInfo() : liveConnected ? this.accountInfo : null,
       lastError: isPractice ? null : this.lastError,
       executions: this.executions,
     };
   }
 
   public configure(input: Record<string, unknown>): { ok: boolean; error?: string } {
-    let credsChanged = false;
-
     if (typeof input.login === 'string' && input.login.trim()) {
       const clean = input.login.trim();
       if (!EXNESS_LOGIN_RE.test(clean)) {
         return { ok: false, error: 'Exness Login must be numbers only (e.g. 123456789).' };
       }
-      if (clean !== this.login) {
-        this.login = clean;
-        credsChanged = true;
-      }
+      this.login = clean;
     }
 
     if (typeof input.password === 'string' && input.password.trim()) {
@@ -648,30 +984,16 @@ class ExnessAutoTraderManager {
       if (clean.length < 4 || clean.length > 128) {
         return { ok: false, error: 'Please enter your Exness trading password.' };
       }
-      if (clean !== this.password) {
-        this.password = clean;
-        credsChanged = true;
-      }
+      this.password = clean;
     }
 
     if (typeof input.server === 'string' && input.server.trim()) {
       const clean = input.server.trim();
       if (!EXNESS_SERVER_RE.test(clean)) {
-        return { ok: false, error: 'Please enter a valid Exness server (e.g. Exness-MT5Trial10).' };
+        return { ok: false, error: 'Please enter a valid Exness server (e.g. Exness-MT5Real14).' };
       }
-      if (clean !== this.server) {
-        this.server = clean;
-        this.platform = clean.toLowerCase().includes('mt4') ? 'mt4' : 'mt5';
-        credsChanged = true;
-      }
-    }
-
-    if (credsChanged) {
-      this.mtApiSessionId = '';
-      this.accountInfo = null;
-      this.liveOpenPositions = [];
-      this.connected = false;
-      this.connectionLabel = 'Saved · Click Confirm Connection';
+      this.server = clean;
+      this.platform = clean.toLowerCase().includes('mt4') ? 'mt4' : 'mt5';
     }
 
     if (input.platform === 'mt5' || input.platform === 'mt4') {
@@ -717,14 +1039,20 @@ class ExnessAutoTraderManager {
         this.connectionLabel = 'Practice Connected · Live XAU/USD';
         this.accountInfo = this.buildPracticeAccountInfo();
         this.lastError = null;
-      } else if (this.accountInfo?.isPractice) {
-        this.accountInfo = null;
-        this.connected = Boolean(this.mtApiSessionId);
-        this.connectionLabel = this.connected
-          ? `Connected · ${this.server}`
-          : this.hasExnessCreds()
-            ? 'Saved · Click Confirm Connection'
-            : 'Not Connected';
+      } else {
+        const eaLive = this.isEaBridgeLive();
+        const sidecarLive = Boolean(getInternalSidecarBase()) && this.connected && !this.accountInfo?.isPractice;
+        this.connected = eaLive || sidecarLive;
+        if (!this.connected && this.accountInfo?.isPractice) {
+          this.accountInfo = null;
+        }
+        this.connectionLabel = sidecarLive
+          ? `Connected (Built-In Free MT5) · ${this.server}`
+          : eaLive
+            ? `Connected (Free Forever EA) · ${this.server || 'Exness'}`
+            : getInternalSidecarBase()
+              ? 'Built-In Free MT5 Ready · Enter Exness Login'
+              : 'Enter Exness Server, Login & Password';
       }
     }
 
@@ -741,12 +1069,6 @@ class ExnessAutoTraderManager {
 
     if (typeof input.armed === 'boolean') {
       if (input.armed) {
-        if (this.executionMode === 'live_exness' && !this.hasExnessCreds()) {
-          return {
-            ok: false,
-            error: 'Enter your Exness Server, Login Number, and Password first.',
-          };
-        }
         this.armed = true;
         this.lastError = null;
       } else {
@@ -754,7 +1076,6 @@ class ExnessAutoTraderManager {
       }
     }
 
-    // Persist encrypted credentials & settings so every restart/redeploy retains them automatically
     this.persistConfig();
     return { ok: true };
   }
@@ -765,274 +1086,97 @@ class ExnessAutoTraderManager {
     return h;
   }
 
-  /**
-   * Connects directly to Exness MT5 / MT4 using ONLY Server + Login + Password via Direct MT5/MT4 Gateway.
-   * Works immediately right here on this platform with zero sign-up and zero third-party tokens!
-   */
-  private async ensureDirectMtApiSession(forceNew = false): Promise<string> {
-    if (!this.hasExnessCreds()) {
-      throw new Error('Enter your Exness Server, Account Login, and Trading Password first.');
-    }
-
-    const base = this.getDirectBase();
-    if (!forceNew && this.mtApiSessionId) {
-      try {
-        const chk = await fetch(
-          `${base}/CheckConnect?id=${encodeURIComponent(this.mtApiSessionId)}`,
-          { signal: AbortSignal.timeout(6000) }
-        );
-        if (chk.status === 200) {
-          const txt = (await chk.text()).trim();
-          if (!txt.includes('Exception') && !txt.includes('Not connected')) {
-            return this.mtApiSessionId;
-          }
-        }
-      } catch {
-        // Reconnect below
-      }
-    }
-
-    const qs = new URLSearchParams({
-      user: this.login,
-      password: this.password,
-      server: this.server,
-      connectTimeoutSeconds: '18',
-      connectToNearestByPing: 'true',
-      errorReplyStatusCode: '400',
-    });
-
-    const resp = await fetch(`${base}/ConnectEx?${qs.toString()}`, {
-      signal: AbortSignal.timeout(22_000),
-    });
-    const raw = (await resp.text()).trim();
-
-    if (resp.status !== 200 || !raw || raw.startsWith('{')) {
-      this.mtApiSessionId = '';
-      this.connected = false;
-      const errMsg = parseMtApiError(
-        raw,
-        `Could not log in to ${this.server}. Check your Exness Server, Login, and Trading Password.`
-      );
-      throw new Error(errMsg);
-    }
-
-    const cleanToken = raw.replace(/^"+|"+$/g, '').trim();
-    if (cleanToken.length < 8) {
-      throw new Error(`Unexpected response from ${this.server}. Please try again.`);
-    }
-
-    this.mtApiSessionId = cleanToken;
-    return cleanToken;
-  }
-
-  private async fetchDirectAccountSummary(sessionId: string): Promise<{
-    balance: number;
-    equity: number;
-    freeMargin: number;
-    leverage: number;
-    currency: string;
-    isInvestor: boolean;
-    accountType: string;
-  }> {
-    const base = this.getDirectBase();
-    let lastSummary: Record<string, unknown> | null = null;
-
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const resp = await fetch(
-        `${base}/AccountSummary?id=${encodeURIComponent(sessionId)}`,
-        { signal: AbortSignal.timeout(8000) }
-      );
-      if (resp.status === 200) {
-        const data = (await resp.json().catch(() => null)) as Record<string, unknown> | null;
-        if (data && typeof data.balance === 'number') {
-          lastSummary = data;
-          if (data.synced !== false) break;
-        }
-      }
-      await new Promise((r) => setTimeout(r, 450));
-    }
-
-    if (!lastSummary) {
-      throw new Error('Connected to Exness, but could not read account balance yet. Try again in a moment.');
-    }
-
-    return {
-      balance: Number(lastSummary.balance ?? 0),
-      equity: Number(lastSummary.equity ?? lastSummary.balance ?? 0),
-      freeMargin: Number(lastSummary.freeMargin ?? lastSummary.equity ?? 0),
-      leverage: Number(lastSummary.leverage ?? 0),
-      currency: String(lastSummary.currency ?? 'USD') || 'USD',
-      isInvestor: lastSummary.isInvestor === true,
-      accountType: String(lastSummary.type ?? ''),
-    };
-  }
-
-  private async autoResolveGoldSymbol(sessionId: string): Promise<void> {
-    try {
-      const base = this.getDirectBase();
-      const resp = await fetch(
-        `${base}/SymbolList?id=${encodeURIComponent(sessionId)}`,
-        { signal: AbortSignal.timeout(7000) }
-      );
-      if (resp.status !== 200) return;
-      const list = (await resp.json().catch(() => null)) as unknown;
-      if (!Array.isArray(list) || list.length === 0) return;
-
-      const names = list.map((x) => String(x)).filter(Boolean);
-      if (names.includes(this.symbol)) return;
-
-      const preferred = ['XAUUSDm', 'XAUUSD', 'XAUUSDc', 'GOLDm', 'GOLD'];
-      for (const candidate of preferred) {
-        if (names.includes(candidate)) {
-          this.symbol = candidate;
-          return;
-        }
-      }
-      const anyGold = names.find((n) => isGoldSymbol(n));
-      if (anyGold) this.symbol = anyGold;
-    } catch {
-      // Keep user-selected symbol if SymbolList is slow
-    }
-  }
-
-  private async fetchDirectOpenPositions(sessionId: string): Promise<OpenPositionInfo[]> {
-    try {
-      const base = this.getDirectBase();
-      const resp = await fetch(
-        `${base}/OpenedOrders?id=${encodeURIComponent(sessionId)}`,
-        { signal: AbortSignal.timeout(7000) }
-      );
-      if (resp.status !== 200) return this.liveOpenPositions;
-      const raw = (await resp.json().catch(() => null)) as unknown;
-      if (!Array.isArray(raw)) return [];
-
-      const positions: OpenPositionInfo[] = [];
-      for (const item of raw) {
-        const o = item as Record<string, unknown>;
-        const sym = String(o.symbol ?? '');
-        const rawType = String(o.orderType ?? o.dealType ?? '').toLowerCase();
-        // Only active market Buy/Sell positions (ignore pending orders)
-        const isBuy = rawType === 'buy' || rawType === '0';
-        const isSell = rawType === 'sell' || rawType === '1';
-        if (!isBuy && !isSell) continue;
-
-        const ticket = String(o.ticket ?? '');
-        if (!ticket) continue;
-        const lots = Number(o.lots ?? o.volume ?? 0.01);
-        const entryPrice = Number(o.openPrice ?? 0);
-        const currentPrice = Number(o.closePrice ?? entryPrice);
-        const tpPrice = Number(o.takeProfit ?? 0);
-        const slPrice = Number(o.stopLoss ?? 0);
-        const profit = Number(o.profit ?? 0) + Number(o.swap ?? 0) + Number(o.commission ?? 0);
-
-        positions.push({
-          ticket,
-          symbol: sym || this.symbol,
-          direction: isBuy ? 'BUY' : 'SELL',
-          lots: Number(lots.toFixed(2)),
-          entryPrice: Number(entryPrice.toFixed(2)),
-          currentPrice: Number(currentPrice.toFixed(2)),
-          tpPrice: Number(tpPrice.toFixed(2)),
-          slPrice: Number(slPrice.toFixed(2)),
-          floatingPnl: Number(profit.toFixed(2)),
-          openedAt: o.openTime ? new Date(String(o.openTime)).getTime() || Date.now() : Date.now(),
-          engineName: String(o.comment ?? 'Exness MT5') || 'Exness MT5',
-          timeframe: '5m',
-          isPractice: false,
-        });
-      }
-      return positions;
-    } catch {
-      return this.liveOpenPositions;
-    }
-  }
-
-  /**
-   * Keeps live Exness Balance, Equity, Free Margin, and Open Gold Positions refreshed automatically.
-   */
   public async refreshLiveAccountState(force = false): Promise<void> {
-    if (this.executionMode !== 'live_exness' || !this.mtApiSessionId || !this.connected) return;
-    if (this.isRefreshingLive) return;
-    if (!force && Date.now() - this.lastLiveRefreshAt < 5000) return;
+    if (this.executionMode !== 'live_exness') return;
+    // EA Bridge pushes fresh state automatically every 1 second!
+    if (this.isEaBridgeLive()) return;
+
+    const sidecarBase = getInternalSidecarBase();
+    if (!sidecarBase || !this.hasExnessCreds() || this.isRefreshingLive) return;
+    if (!force && Date.now() - this.lastLiveRefreshAt < 8_000) return;
 
     this.isRefreshingLive = true;
     try {
-      const [summary, positions] = await Promise.all([
-        this.fetchDirectAccountSummary(this.mtApiSessionId),
-        this.fetchDirectOpenPositions(this.mtApiSessionId),
-      ]);
-      this.liveOpenPositions = positions;
-      this.accountInfo = {
-        balance: summary.balance,
-        equity: summary.equity,
-        freeMargin: summary.freeMargin,
-        currency: summary.currency,
-        leverage: summary.leverage,
-        broker: 'Exness',
-        server: this.server,
-        platform: this.platform,
-        connected: true,
-        isPractice: false,
-        updatedAt: Date.now(),
-      };
-      this.lastLiveRefreshAt = Date.now();
+      const resp = await fetch(`${sidecarBase}/connect`, {
+        method: 'POST',
+        headers: this.sidecarHeaders(),
+        body: JSON.stringify({
+          login: this.login,
+          password: this.password,
+          server: this.server,
+          symbol: this.symbol,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const data = (await resp.json().catch(() => null)) as {
+        ok?: boolean;
+        balance?: number;
+        equity?: number;
+        freeMargin?: number;
+        leverage?: number;
+        currency?: string;
+        broker?: string;
+        server?: string;
+        symbol?: string;
+        positions?: OpenPositionInfo[];
+        bid?: number;
+        ask?: number;
+      } | null;
+      if (resp.ok && data?.ok) {
+        if (typeof data.symbol === 'string' && EXNESS_SYMBOL_RE.test(data.symbol.trim())) {
+          this.symbol = data.symbol.trim();
+        }
+        this.connected = true;
+        this.accountInfo = {
+          balance: Number(data.balance ?? 0),
+          equity: Number(data.equity ?? data.balance ?? 0),
+          freeMargin: Number(data.freeMargin ?? data.equity ?? 0),
+          currency: String(data.currency ?? 'USD'),
+          leverage: Number(data.leverage ?? 0),
+          broker: String(data.broker ?? 'Exness'),
+          server: String(data.server ?? this.server),
+          platform: this.platform,
+          connected: true,
+          isPractice: false,
+          updatedAt: Date.now(),
+        };
+        if (Array.isArray(data.positions)) {
+          this.liveOpenPositions = data.positions;
+        }
+        if (typeof data.bid === 'number' && data.bid > 100 && typeof data.ask === 'number' && data.ask > 100) {
+          this.eaQuote = { symbol: this.symbol, bid: data.bid, ask: data.ask, updatedAt: Date.now() };
+        }
+        this.lastLiveRefreshAt = Date.now();
+        this.lastError = null;
+      }
     } catch {
-      // Clear stale session so ensureKeepAlive() or the next order immediately reconnects cleanly
-      this.mtApiSessionId = '';
-      this.connected = false;
+      // Sidecar temporarily unreachable
     } finally {
       this.isRefreshingLive = false;
     }
   }
 
-  /**
-   * 24/7 Keep-Alive & Auto-Reconnect for the built-in Direct Exness MT5/MT4 Gateway.
-   * Ensures single-deploy Coolify/Railpack instances stay connected to Exness forever:
-   * - Automatically retries connection if boot had a transient network blip or session dropped.
-   * - Periodically pings & refreshes active MT5/MT4 sessions so they never go idle.
-   */
   public async ensureKeepAlive(): Promise<void> {
-    if (this.executionMode !== 'live_exness' || !this.hasExnessCreds()) return;
+    if (this.executionMode !== 'live_exness') return;
+    if (this.isEaBridgeLive()) return;
     if (this.keepAliveInFlight) return;
 
+    const sidecarBase = getInternalSidecarBase();
+    if (!sidecarBase || !this.hasExnessCreds()) return;
+
     const now = Date.now();
-    const usingSidecar = Boolean(getInternalSidecarBase());
-
-    if (!this.connected || (!usingSidecar && !this.mtApiSessionId)) {
-      if (now - this.lastKeepAliveAttemptAt < 45_000) return;
-      this.keepAliveInFlight = true;
-      this.lastKeepAliveAttemptAt = now;
-      try {
-        const res = await this.confirmExnessConnection();
-        if (res.ok) {
-          console.log(`[Exness 24/7] Connected live to ${this.server} (${this.symbol})`);
-        }
-      } catch {
-        // Retry cleanly on next keep-alive interval
-      } finally {
-        this.keepAliveInFlight = false;
-      }
-      return;
-    }
-
-    if (!usingSidecar && now - this.lastLiveRefreshAt >= 45_000) {
-      this.keepAliveInFlight = true;
-      this.lastKeepAliveAttemptAt = now;
-      try {
-        const sid = await this.ensureDirectMtApiSession(false);
-        this.mtApiSessionId = sid;
-        await this.refreshLiveAccountState(true);
-      } catch {
-        this.mtApiSessionId = '';
-        this.connected = false;
-      } finally {
-        this.keepAliveInFlight = false;
-      }
+    if (now - this.lastKeepAliveAttemptAt < 45_000) return;
+    this.keepAliveInFlight = true;
+    this.lastKeepAliveAttemptAt = now;
+    try {
+      await this.refreshLiveAccountState(true);
+    } finally {
+      this.keepAliveInFlight = false;
     }
   }
 
   /**
-   * Confirms live Exness connection directly using ONLY Server + Login + Password!
+   * Confirms live 100% Free Forever Exness connection (via Free MT5/MT4 EA Bridge or Self-Hosted Docker Sidecar).
    */
   public async confirmExnessConnection(): Promise<{
     ok: boolean;
@@ -1053,128 +1197,143 @@ class ExnessAutoTraderManager {
       };
     }
 
-    if (!this.hasExnessCreds()) {
-      return {
-        ok: false,
-        error: 'Please enter your Exness Server, Account Login, and Trading Password.',
-      };
-    }
-
-    // Priority 1: Private Coolify MT5 Sidecar (automatically used when deployed via docker-compose.yml)
+    // Priority 1: Built-In 100% Free Forever Self-Hosted MT5 Docker Engine (Server + Login + Password out of the box!)
     const sidecarBase = getInternalSidecarBase();
     if (sidecarBase) {
-      try {
-        const resp = await fetch(`${sidecarBase}/connect`, {
-          method: 'POST',
-          headers: this.sidecarHeaders(),
-          body: JSON.stringify({
-            login: this.login,
-            password: this.password,
-            server: this.server,
-            symbol: this.symbol,
-          }),
-          signal: AbortSignal.timeout(15_000),
-        });
-        const data = (await resp.json().catch(() => null)) as {
-          ok?: boolean;
-          error?: string;
-          balance?: number;
-          equity?: number;
-          freeMargin?: number;
-          leverage?: number;
-          currency?: string;
-          broker?: string;
-          server?: string;
-        } | null;
-
-        if (!resp.ok || !data?.ok) {
-          this.connected = false;
-          this.connectionLabel = 'Connection Failed';
-          this.lastError = data?.error ?? `Exness rejected login on ${this.server}.`;
-          return { ok: false, error: this.lastError };
+      if (!this.hasExnessCreds()) {
+        if (this.isEaBridgeLive() && this.accountInfo) {
+          // Fall through to live EA bridge below
+        } else {
+          const err = 'Please enter your Exness Server, Account Login, and Trading Password.';
+          this.lastError = err;
+          return { ok: false, error: err };
         }
+      } else {
+        try {
+          const resp = await fetch(`${sidecarBase}/connect`, {
+            method: 'POST',
+            headers: this.sidecarHeaders(),
+            body: JSON.stringify({
+              login: this.login,
+              password: this.password,
+              server: this.server,
+              symbol: this.symbol,
+            }),
+            signal: AbortSignal.timeout(25_000),
+          });
+          const data = (await resp.json().catch(() => null)) as {
+            ok?: boolean;
+            error?: string;
+            balance?: number;
+            equity?: number;
+            freeMargin?: number;
+            leverage?: number;
+            currency?: string;
+            broker?: string;
+            server?: string;
+            symbol?: string;
+            bid?: number;
+            ask?: number;
+            positions?: OpenPositionInfo[];
+          } | null;
 
-        const info: BrokerAccountInfo = {
-          balance: Number(data.balance ?? 0),
-          equity: Number(data.equity ?? data.balance ?? 0),
-          freeMargin: Number(data.freeMargin ?? data.equity ?? 0),
-          currency: String(data.currency ?? 'USD'),
-          leverage: Number(data.leverage ?? 0),
-          broker: String(data.broker ?? 'Exness'),
-          server: String(data.server ?? this.server),
-          platform: this.platform,
-          connected: true,
-          isPractice: false,
-          updatedAt: Date.now(),
-        };
-        this.accountInfo = info;
-        this.connected = true;
-        this.connectionLabel = `Connected · ${info.server}`;
-        this.lastError = null;
-        return {
-          ok: true,
-          accountInfo: info,
-          message: `Connected to Exness (${info.server}) · Balance $${info.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${info.currency}`,
-        };
-      } catch {
-        // Fall through to Direct MT5/MT4 Gateway if local sidecar isn't reachable
+          if (!resp.ok || !data?.ok) {
+            this.connected = false;
+            this.connectionLabel = 'Exness Login Rejected';
+            this.lastError = data?.error ?? `Exness rejected login on ${this.server}. Verify Server, Login, and Trading Password.`;
+            return { ok: false, error: this.lastError };
+          }
+
+          if (typeof data.symbol === 'string' && EXNESS_SYMBOL_RE.test(data.symbol.trim())) {
+            this.symbol = data.symbol.trim();
+          }
+
+          const info: BrokerAccountInfo = {
+            balance: Number(data.balance ?? 0),
+            equity: Number(data.equity ?? data.balance ?? 0),
+            freeMargin: Number(data.freeMargin ?? data.equity ?? 0),
+            currency: String(data.currency ?? 'USD'),
+            leverage: Number(data.leverage ?? 0),
+            broker: String(data.broker ?? 'Exness'),
+            server: String(data.server ?? this.server),
+            platform: this.platform,
+            connected: true,
+            isPractice: false,
+            updatedAt: Date.now(),
+          };
+          this.accountInfo = info;
+          if (Array.isArray(data.positions)) this.liveOpenPositions = data.positions;
+          if (typeof data.bid === 'number' && data.bid > 100 && typeof data.ask === 'number' && data.ask > 100) {
+            this.eaQuote = { symbol: this.symbol, bid: data.bid, ask: data.ask, updatedAt: Date.now() };
+          }
+          this.lastLiveRefreshAt = Date.now();
+          this.connected = true;
+          this.connectionLabel = `Connected (Built-In Free MT5) · ${info.server}`;
+          this.lastError = null;
+          this.persistConfig();
+          const spreadTxt =
+            typeof data.bid === 'number' && typeof data.ask === 'number' && data.ask > data.bid
+              ? ` · Spread $${(data.ask - data.bid).toFixed(2)}`
+              : '';
+          return {
+            ok: true,
+            accountInfo: info,
+            message: `Connected to Exness (${info.server}) · Balance $${info.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${info.currency} · ${this.symbol}${spreadTxt}`,
+          };
+        } catch {
+          if (!this.isEaBridgeLive()) {
+            const msg =
+              'Built-in Free MT5 Engine is still starting up (takes ~30–60s on first Coolify deploy). Wait a moment and click Confirm Exness Connection again.';
+            this.connected = false;
+            this.connectionLabel = 'Starting Built-In Free MT5...';
+            this.lastError = msg;
+            return { ok: false, error: msg };
+          }
+        }
       }
     }
 
-    // Priority 2: Direct Exness MT5 / MT4 Gateway (works right here immediately with ONLY Server + Login + Password!)
-    try {
-      const sessionId = await this.ensureDirectMtApiSession(true);
-      const [summary, positions] = await Promise.all([
-        this.fetchDirectAccountSummary(sessionId),
-        this.fetchDirectOpenPositions(sessionId),
-        this.autoResolveGoldSymbol(sessionId),
-      ]);
-
-      const info: BrokerAccountInfo = {
-        balance: summary.balance,
-        equity: summary.equity,
-        freeMargin: summary.freeMargin,
-        currency: summary.currency,
-        leverage: summary.leverage,
-        broker: 'Exness',
-        server: this.server,
-        platform: this.platform,
-        connected: true,
-        isPractice: false,
-        updatedAt: Date.now(),
-      };
-      this.accountInfo = info;
-      this.liveOpenPositions = positions;
+    // Priority 2: 100% Free Forever Direct MT5/MT4 EA Bridge (if running on Desktop/VPS)
+    if (this.isEaBridgeLive() && this.accountInfo) {
       this.connected = true;
-      this.lastLiveRefreshAt = Date.now();
-      this.connectionLabel = `Connected · ${this.server}`;
-      this.lastError = summary.isInvestor
-        ? 'Connected in Read-Only (Investor Password) mode. Enter your Trading Password to place trades.'
-        : null;
-
+      this.connectionLabel = `Connected (Free Forever EA) · ${this.accountInfo.server}`;
+      const spreadTxt =
+        this.eaQuote && this.eaQuote.ask > this.eaQuote.bid
+          ? ` · Spread $${(this.eaQuote.ask - this.eaQuote.bid).toFixed(2)}`
+          : '';
+      if (!this.eaTradeAllowed) {
+        this.lastError =
+          'Connected to MetaTrader 5, but Algo Trading is OFF. Click the green "Algo Trading" button in MT5 toolbar.';
+        return {
+          ok: true,
+          accountInfo: this.accountInfo,
+          message: `Connected to Exness #${maskLogin(this.login)} (${this.accountInfo.server}) · Balance $${this.accountInfo.balance.toFixed(2)} — enable "Algo Trading" in MT5 to place orders.`,
+        };
+      }
+      this.lastError = null;
       return {
         ok: true,
-        accountInfo: info,
-        message: summary.isInvestor
-          ? `Connected to ${this.server} (Read-Only Investor Mode) · Balance $${info.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${info.currency}. Use your Trading Password to place orders.`
-          : `Connected live to Exness (${this.server}) · Balance $${info.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${info.currency} · Gold Pair ${this.symbol}`,
+        accountInfo: this.accountInfo,
+        message: `Connected to Exness (${this.accountInfo.server}) · Balance $${this.accountInfo.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${this.accountInfo.currency} · ${this.symbol}${spreadTxt}`,
       };
-    } catch (err) {
-      this.connected = false;
-      this.connectionLabel = 'Connection Failed';
-      this.lastError =
-        err instanceof Error
-          ? err.message
-          : `Could not connect to ${this.server}. Check your Exness Server, Login, and Trading Password.`;
-      return { ok: false, error: this.lastError };
     }
+
+    // Single-container deployment without Docker Compose MT5 engine or EA active yet
+    this.connected = false;
+    if (!this.hasExnessCreds()) {
+      this.connectionLabel = 'Enter Exness Server, Login & Password';
+      const msg = 'Please enter your Exness Server, Account Login, and Trading Password above.';
+      this.lastError = msg;
+      return { ok: false, error: msg };
+    }
+
+    this.connectionLabel = 'Saved · Enable Docker Compose MT5 (or EA)';
+    const msg =
+      'Your Exness login details are saved securely. To connect out-of-the-box with Server, Login & Password for $0 forever (zero mtapi.online trial), switch your Coolify deployment Build Pack to Docker Compose so the built-in Free MT5 Engine starts automatically — or expand "Desktop / VPS MT5 EA" below to connect right now.';
+    this.lastError = msg;
+    return { ok: false, error: msg };
   }
 
-  /**
-   * Computes exact execution lot size from live connected MT5/Practice equity + user risk settings
-   * so MT5 opens the EXACT same lot size calculated on screen (never choked by an outdated cap or
-   * backtest-compounded balance).
-   */
   private async resolveLiveExecutionLots(params: {
     entryPrice: number;
     slPrice: number;
@@ -1188,21 +1347,6 @@ class ExnessAutoTraderManager {
     const rs = params.riskSettings;
     if (rs?.lotSizingMode === 'manual_lot' && typeof rs.manualLotSize === 'number' && rs.manualLotSize >= 0.01) {
       return roundLot(Math.min(this.maxLots, Math.max(0.01, rs.manualLotSize)));
-    }
-
-    // Refresh real Exness MT5 equity right before sizing if cached summary is >15s old
-    if (this.executionMode === 'live_exness' && this.hasExnessCreds()) {
-      const stale = !this.accountInfo || this.accountInfo.isPractice || Date.now() - this.lastLiveRefreshAt > 15_000;
-      if (stale) {
-        try {
-          if (!this.mtApiSessionId) {
-            await this.ensureDirectMtApiSession(false);
-          }
-          await this.refreshLiveAccountState(true);
-        } catch {
-          // Fall back cleanly to last known equity or configured balance
-        }
-      }
     }
 
     let liveEquity: number | null = null;
@@ -1231,8 +1375,16 @@ class ExnessAutoTraderManager {
     return roundLot(Math.min(this.maxLots, Math.max(0.01, params.fallbackSignalLots)));
   }
 
+  private getFreshBrokerFillPrice(direction: 'BUY' | 'SELL'): number | null {
+    if (!this.eaQuote) return null;
+    if (Date.now() - this.eaQuote.updatedAt > 12_000) return null;
+    const px = direction === 'BUY' ? this.eaQuote.ask : this.eaQuote.bid;
+    return Number.isFinite(px) && px > 100 ? px : null;
+  }
+
   /**
    * Automatic zero-repaint signal execution when Auto-Trade is ON.
+   * Enforces strict freshness, anti-chase protection, and full positive R:R preservation on MT5.
    */
   public async executeSignal(
     sig: SignalRecord,
@@ -1247,10 +1399,109 @@ class ExnessAutoTraderManager {
     this.executedSignalKeys.add(signalKey);
 
     this.resetDailyCounterIfNeeded();
-    const refPrice = liveSpotPrice && liveSpotPrice > 100 ? liveSpotPrice : sig.entryPrice;
+
+    const origTpDist = Math.max(1.0, Math.abs(sig.tpPrice - sig.entryPrice));
+    const origSlDist = Math.max(1.0, Math.abs(sig.entryPrice - sig.slPrice));
+
+    // 1. Signal Freshness Guard: never chase an already-played-out candle on MT5
+    const maxAgeMs =
+      timeframe === '1m'
+        ? 50_000
+        : timeframe === '5m'
+          ? 120_000
+          : timeframe === '15m'
+            ? 240_000
+            : 360_000;
+    const signalAgeMs = Math.max(0, Date.now() - sig.entryTime);
+    if (signalAgeMs > maxAgeMs) {
+      return this.pushExecution({
+        signalId: sig.id,
+        timeframe,
+        direction: sig.direction,
+        symbol: this.symbol,
+        lots: roundLot(sig.standardLots),
+        entryPrice: liveSpotPrice && liveSpotPrice > 100 ? liveSpotPrice : sig.entryPrice,
+        tpPrice: sig.tpPrice,
+        slPrice: sig.slPrice,
+        trigger: 'AUTO',
+        status: 'SKIPPED',
+        isPractice: this.executionMode === 'practice',
+        message: `Signal was ${Math.round(signalAgeMs / 1000)}s old on ${timeframe.toUpperCase()}; skipped to prevent late/chased MT5 entry.`,
+      });
+    }
+
+    // 2. Refresh live broker quote/equity from Built-In Free MT5 Engine if active and stale (>5s)
+    if (
+      this.executionMode === 'live_exness' &&
+      !this.isEaBridgeLive() &&
+      getInternalSidecarBase() &&
+      this.hasExnessCreds() &&
+      Date.now() - this.lastLiveRefreshAt > 5_000
+    ) {
+      await this.refreshLiveAccountState(true);
+    }
+
+    // Resolve true live execution price (prefer real-time Exness MT5 Ask/Bid)
+    const brokerFillEst = this.executionMode === 'live_exness' ? this.getFreshBrokerFillPrice(sig.direction) : null;
+    const refPrice =
+      brokerFillEst && brokerFillEst > 100
+        ? brokerFillEst
+        : liveSpotPrice && liveSpotPrice > 100
+          ? liveSpotPrice
+          : sig.entryPrice;
+
+    // 3. Anti-Chase Guard: NEVER enter if price already moved >35% toward TP or >45% toward SL
+    const movedTowardTp =
+      sig.direction === 'BUY' ? refPrice - sig.entryPrice : sig.entryPrice - refPrice;
+    const movedTowardSl = -movedTowardTp;
+
+    if (movedTowardTp > origTpDist * 0.35) {
+      const pctUsed = Math.round((movedTowardTp / origTpDist) * 100);
+      return this.pushExecution({
+        signalId: sig.id,
+        timeframe,
+        direction: sig.direction,
+        symbol: this.symbol,
+        lots: roundLot(sig.standardLots),
+        entryPrice: Number(refPrice.toFixed(2)),
+        tpPrice: sig.tpPrice,
+        slPrice: sig.slPrice,
+        trigger: 'AUTO',
+        status: 'SKIPPED',
+        isPractice: this.executionMode === 'practice',
+        message: `Skipped chased entry: live price ($${refPrice.toFixed(2)}) already moved ${pctUsed}% toward TP ($${sig.tpPrice.toFixed(2)}).`,
+      });
+    }
+
+    if (movedTowardSl > origSlDist * 0.45) {
+      const pctSl = Math.round((movedTowardSl / origSlDist) * 100);
+      return this.pushExecution({
+        signalId: sig.id,
+        timeframe,
+        direction: sig.direction,
+        symbol: this.symbol,
+        lots: roundLot(sig.standardLots),
+        entryPrice: Number(refPrice.toFixed(2)),
+        tpPrice: sig.tpPrice,
+        slPrice: sig.slPrice,
+        trigger: 'AUTO',
+        status: 'SKIPPED',
+        isPractice: this.executionMode === 'practice',
+        message: `Skipped adverse drift: live price ($${refPrice.toFixed(2)}) already moved ${pctSl}% toward SL ($${sig.slPrice.toFixed(2)}).`,
+      });
+    }
+
+    // 4. Preserve exact full strategy positive R:R anchored cleanly to real live Exness execution price
+    const finalTp = Number(
+      (sig.direction === 'BUY' ? refPrice + origTpDist : refPrice - origTpDist).toFixed(2)
+    );
+    const finalSl = Number(
+      (sig.direction === 'BUY' ? refPrice - origSlDist : refPrice + origSlDist).toFixed(2)
+    );
+
     const lots = await this.resolveLiveExecutionLots({
       entryPrice: refPrice,
-      slPrice: sig.slPrice,
+      slPrice: finalSl,
       fallbackSignalLots: sig.standardLots,
       riskSettings,
     });
@@ -1262,35 +1513,13 @@ class ExnessAutoTraderManager {
         direction: sig.direction,
         symbol: this.symbol,
         lots,
-        entryPrice: refPrice,
-        tpPrice: sig.tpPrice,
-        slPrice: sig.slPrice,
+        entryPrice: Number(refPrice.toFixed(2)),
+        tpPrice: finalTp,
+        slPrice: finalSl,
         trigger: 'AUTO',
         status: 'SKIPPED',
         isPractice: this.executionMode === 'practice',
         message: `Daily trade limit reached (${this.maxDailyTrades}/${this.maxDailyTrades}).`,
-      });
-    }
-
-    const validGeometry =
-      sig.direction === 'BUY'
-        ? sig.tpPrice > refPrice && sig.slPrice < refPrice
-        : sig.tpPrice < refPrice && sig.slPrice > refPrice;
-
-    if (!validGeometry) {
-      return this.pushExecution({
-        signalId: sig.id,
-        timeframe,
-        direction: sig.direction,
-        symbol: this.symbol,
-        lots,
-        entryPrice: refPrice,
-        tpPrice: sig.tpPrice,
-        slPrice: sig.slPrice,
-        trigger: 'AUTO',
-        status: 'SKIPPED',
-        isPractice: this.executionMode === 'practice',
-        message: `Live price ($${refPrice.toFixed(2)}) already moved past SL/TP; skipped safely.`,
       });
     }
 
@@ -1299,9 +1528,11 @@ class ExnessAutoTraderManager {
       timeframe,
       direction: sig.direction,
       lots,
-      entryPrice: refPrice,
-      tpPrice: Number(sig.tpPrice.toFixed(2)),
-      slPrice: Number(sig.slPrice.toFixed(2)),
+      entryPrice: Number(refPrice.toFixed(2)),
+      tpPrice: finalTp,
+      slPrice: finalSl,
+      targetTpDist: origTpDist,
+      targetSlDist: origSlDist,
       comment: `Aurum ${timeframe} #${sig.id}`.slice(0, 31),
       engineName,
       trigger: 'AUTO',
@@ -1309,8 +1540,7 @@ class ExnessAutoTraderManager {
   }
 
   /**
-   * One-Push Manual Trade Button: sends the selected strategy's BUY/SELL, Lot Size, TP, and SL
-   * directly to Exness right now (ideal when manually switching strategies!).
+   * One-Push Manual Trade Button: sends BUY/SELL, Lot Size, TP, and SL straight to Exness right now.
    */
   public async executeManualPush(params: {
     signalId: number;
@@ -1324,7 +1554,11 @@ class ExnessAutoTraderManager {
     liveSpotPrice: number | null;
     riskSettings?: LiveRiskSizingInput;
   }): Promise<{ ok: boolean; execution: ExecutionLogEntry; error?: string }> {
-    if (this.executionMode === 'live_exness' && !this.hasExnessCreds()) {
+    if (
+      this.executionMode === 'live_exness' &&
+      !this.isEaBridgeLive() &&
+      !(getInternalSidecarBase() && this.hasExnessCreds())
+    ) {
       const entry = this.pushExecution({
         signalId: params.signalId,
         timeframe: params.timeframe,
@@ -1336,41 +1570,63 @@ class ExnessAutoTraderManager {
         slPrice: params.slPrice,
         trigger: 'MANUAL_PUSH',
         status: 'FAILED',
-        message: 'Enter your Exness Server, Account Login, and Trading Password first.',
+        message:
+          'Exness MT5 Engine is not connected yet. Switch Coolify Build Pack to Docker Compose to connect out-of-the-box with Server, Login & Password ($0 forever), or connect via the optional MT5 EA.',
       });
       return { ok: false, execution: entry, error: entry.message };
     }
 
-    const spot = params.liveSpotPrice && params.liveSpotPrice > 100 ? params.liveSpotPrice : params.entryPrice;
-    const lots = await this.resolveLiveExecutionLots({
-      entryPrice: spot,
-      slPrice: params.slPrice,
-      fallbackSignalLots: params.standardLots,
-      riskSettings: params.riskSettings,
-    });
+    if (
+      this.executionMode === 'live_exness' &&
+      !this.isEaBridgeLive() &&
+      getInternalSidecarBase() &&
+      this.hasExnessCreds() &&
+      Date.now() - this.lastLiveRefreshAt > 5_000
+    ) {
+      await this.refreshLiveAccountState(true);
+    }
 
-    // Preserve exact strategy TP & SL if still valid around live spot; otherwise anchor same TP/SL distances to live spot so Exness never rejects stops
-    let tp = Number(params.tpPrice.toFixed(2));
-    let sl = Number(params.slPrice.toFixed(2));
+    const brokerPx = this.executionMode === 'live_exness' ? this.getFreshBrokerFillPrice(params.direction) : null;
+    const spot =
+      brokerPx && brokerPx > 100
+        ? brokerPx
+        : params.liveSpotPrice && params.liveSpotPrice > 100
+          ? params.liveSpotPrice
+          : params.entryPrice;
+
     const tpDist = Math.max(1.0, Math.abs(params.tpPrice - params.entryPrice));
     const slDist = Math.max(1.0, Math.abs(params.entryPrice - params.slPrice));
+    const origRr = tpDist / slDist;
 
-    const validNow =
-      params.direction === 'BUY' ? tp > spot + 0.5 && sl < spot - 0.5 : tp < spot - 0.5 && sl > spot + 0.5;
+    let tp = Number(params.tpPrice.toFixed(2));
+    let sl = Number(params.slPrice.toFixed(2));
+    const remTp = params.direction === 'BUY' ? tp - spot : spot - tp;
+    const remSl = params.direction === 'BUY' ? spot - sl : sl - spot;
+    const validFullRr =
+      remTp >= tpDist * 0.85 && remSl >= slDist * 0.5 && remTp / Math.max(0.1, remSl) >= origRr * 0.92;
 
-    if (!validNow) {
+    if (!validFullRr) {
       tp = Number((params.direction === 'BUY' ? spot + tpDist : spot - tpDist).toFixed(2));
       sl = Number((params.direction === 'BUY' ? spot - slDist : spot + slDist).toFixed(2));
     }
+
+    const lots = await this.resolveLiveExecutionLots({
+      entryPrice: spot,
+      slPrice: sl,
+      fallbackSignalLots: params.standardLots,
+      riskSettings: params.riskSettings,
+    });
 
     const execution = await this.placeOrderOnExness({
       signalId: params.signalId,
       timeframe: params.timeframe,
       direction: params.direction,
       lots,
-      entryPrice: spot,
+      entryPrice: Number(spot.toFixed(2)),
       tpPrice: tp,
       slPrice: sl,
+      targetTpDist: tpDist,
+      targetSlDist: slDist,
       comment: `Aurum Manual ${params.timeframe}`.slice(0, 31),
       engineName: params.engineName,
       trigger: 'MANUAL_PUSH',
@@ -1391,6 +1647,8 @@ class ExnessAutoTraderManager {
     entryPrice: number;
     tpPrice: number;
     slPrice: number;
+    targetTpDist?: number;
+    targetSlDist?: number;
     comment: string;
     engineName: string;
     trigger: 'AUTO' | 'MANUAL_PUSH';
@@ -1437,9 +1695,72 @@ class ExnessAutoTraderManager {
       });
     }
 
-    // Path 1: Private Coolify MT5 Sidecar
+    // Path 1: 100% Free Forever Exness MT5/MT4 EA Direct Bridge (Primary — ZERO paid APIs, ZERO trials!)
+    if (this.isEaBridgeLive()) {
+      if (!this.eaTradeAllowed) {
+        return this.pushExecution({
+          ...order,
+          symbol: this.symbol,
+          status: 'FAILED',
+          isPractice: false,
+          message: 'Algo Trading is OFF in MetaTrader 5. Click the green "Algo Trading" button in MT5.',
+        });
+      }
+
+      const ack = await this.dispatchEaCommand(
+        {
+          type: 'OPEN',
+          symbol: this.symbol,
+          direction: order.direction,
+          lots: order.lots,
+          tpPrice: order.tpPrice,
+          slPrice: order.slPrice,
+          targetTpDist: order.targetTpDist ?? Math.abs(order.tpPrice - order.entryPrice),
+          targetSlDist: order.targetSlDist ?? Math.abs(order.entryPrice - order.slPrice),
+          maxOpenPositions: this.maxOpenPositions,
+          isAuto: order.trigger === 'AUTO' ? 1 : 0,
+          magic: MAGIC_NUMBER,
+          comment: order.comment,
+        },
+        12_000
+      );
+
+      if (!ack.ok) {
+        const isSkipped = /^SKIPPED:/i.test(ack.message);
+        if (!isSkipped) this.lastError = ack.message;
+        return this.pushExecution({
+          ...order,
+          symbol: this.symbol,
+          status: isSkipped ? 'SKIPPED' : 'FAILED',
+          isPractice: false,
+          message: ack.message.replace(/^SKIPPED:\s*/i, ''),
+        });
+      }
+
+      this.dailyTradesCount++;
+      this.connected = true;
+      this.lastError = null;
+      const fillPx = ack.fillPrice > 100 ? ack.fillPrice : order.entryPrice;
+      const appliedTp = ack.tpPrice > 100 ? ack.tpPrice : order.tpPrice;
+      const appliedSl = ack.slPrice > 100 ? ack.slPrice : order.slPrice;
+      const ticket = ack.ticket || 'FILLED';
+
+      return this.pushExecution({
+        ...order,
+        entryPrice: fillPx,
+        tpPrice: appliedTp,
+        slPrice: appliedSl,
+        symbol: this.symbol,
+        status: 'EXECUTED',
+        orderId: ticket,
+        isPractice: false,
+        message: `Live Exness Filled @ $${fillPx.toFixed(2)} · TP $${appliedTp.toFixed(2)} · SL $${appliedSl.toFixed(2)} · Ticket #${ticket}`,
+      });
+    }
+
+    // Path 2: Self-Hosted Free Docker MT5 Sidecar (docker-compose.yml)
     const sidecarBase = getInternalSidecarBase();
-    if (sidecarBase) {
+    if (sidecarBase && this.hasExnessCreds()) {
       try {
         const resp = await fetch(`${sidecarBase}/trade`, {
           method: 'POST',
@@ -1453,6 +1774,8 @@ class ExnessAutoTraderManager {
             volume: order.lots,
             stopLoss: order.slPrice,
             takeProfit: order.tpPrice,
+            targetTpDist: order.targetTpDist ?? Math.abs(order.tpPrice - order.entryPrice),
+            targetSlDist: order.targetSlDist ?? Math.abs(order.entryPrice - order.slPrice),
             maxOpenPositions: this.maxOpenPositions,
             magic: MAGIC_NUMBER,
             comment: order.comment,
@@ -1464,6 +1787,8 @@ class ExnessAutoTraderManager {
           ok?: boolean;
           orderId?: string | number;
           fillPrice?: number;
+          tpPrice?: number;
+          slPrice?: number;
           error?: string;
           skipped?: boolean;
         } | null;
@@ -1482,74 +1807,21 @@ class ExnessAutoTraderManager {
           this.connected = true;
           this.lastError = null;
           const ticket = String(data.orderId ?? 'FILLED');
+          const fillPx =
+            typeof data.fillPrice === 'number' && data.fillPrice > 100 ? data.fillPrice : order.entryPrice;
           return this.pushExecution({
             ...order,
-            entryPrice:
-              typeof data.fillPrice === 'number' && data.fillPrice > 100
-                ? data.fillPrice
-                : order.entryPrice,
+            entryPrice: fillPx,
+            tpPrice: typeof data.tpPrice === 'number' && data.tpPrice > 100 ? data.tpPrice : order.tpPrice,
+            slPrice: typeof data.slPrice === 'number' && data.slPrice > 100 ? data.slPrice : order.slPrice,
             symbol: this.symbol,
             status: 'EXECUTED',
             orderId: ticket,
-            message: `Filled on Exness (${this.server}) · Ticket #${ticket}`,
+            message: `Filled on Exness (${this.server}) via Free Sidecar · Ticket #${ticket}`,
           });
         }
-      } catch {
-        // Fall through to Direct MT5/MT4 Gateway
-      }
-    }
 
-    // Path 2: Direct Exness MT5 / MT4 Gateway (works right here immediately!)
-    try {
-      let sessionId = await this.ensureDirectMtApiSession();
-      await this.autoResolveGoldSymbol(sessionId);
-
-      // Enforce max open Gold positions for automatic trades
-      if (order.trigger === 'AUTO') {
-        const openNow = await this.fetchDirectOpenPositions(sessionId);
-        this.liveOpenPositions = openNow;
-        const openGold = openNow.filter((p) => isGoldSymbol(p.symbol));
-        if (openGold.length >= this.maxOpenPositions) {
-          return this.pushExecution({
-            ...order,
-            symbol: this.symbol,
-            status: 'SKIPPED',
-            message: `Max open Gold trades (${this.maxOpenPositions}) already active on Exness.`,
-          });
-        }
-      }
-
-      const base = this.getDirectBase();
-      const sendPath = this.platform === 'mt4' ? '/OrderSend' : '/OrderSendSafe';
-
-      const sendOnce = async (sid: string) => {
-        const qs = new URLSearchParams({
-          id: sid,
-          symbol: this.symbol,
-          operation: order.direction === 'BUY' ? 'Buy' : 'Sell',
-          volume: order.lots.toFixed(2),
-          stoploss: order.slPrice.toFixed(2),
-          takeprofit: order.tpPrice.toFixed(2),
-          slippage: '30',
-          comment: order.comment,
-          expertID: String(MAGIC_NUMBER),
-        });
-        const resp = await fetch(`${base}${sendPath}?${qs.toString()}`, {
-          signal: AbortSignal.timeout(18_000),
-        });
-        const raw = await resp.text();
-        return { status: resp.status, raw };
-      };
-
-      let result = await sendOnce(sessionId);
-      // Auto-reconnect once if MT5 session timed out
-      if (result.status !== 200 && /not connected|timeout|invalid id/i.test(result.raw)) {
-        sessionId = await this.ensureDirectMtApiSession(true);
-        result = await sendOnce(sessionId);
-      }
-
-      if (result.status !== 200) {
-        const errMsg = parseMtApiError(result.raw, `Exness rejected order on ${this.symbol}.`);
+        const errMsg = data?.error ?? 'Self-hosted MT5 sidecar rejected order.';
         this.lastError = errMsg;
         return this.pushExecution({
           ...order,
@@ -1557,56 +1829,27 @@ class ExnessAutoTraderManager {
           status: 'FAILED',
           message: errMsg,
         });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Self-hosted MT5 sidecar unreachable';
+        this.lastError = msg;
+        return this.pushExecution({
+          ...order,
+          symbol: this.symbol,
+          status: 'FAILED',
+          message: msg,
+        });
       }
-
-      const filled = JSON.parse(result.raw) as {
-        ticket?: string | number;
-        openPrice?: number;
-        lots?: number;
-        stopLoss?: number;
-        takeProfit?: number;
-      };
-
-      this.dailyTradesCount++;
-      this.connected = true;
-      this.connectionLabel = `Connected · ${this.server}`;
-      this.lastError = null;
-      const ticket = String(filled.ticket ?? 'FILLED');
-      const fillPx =
-        typeof filled.openPrice === 'number' && filled.openPrice > 100
-          ? Number(filled.openPrice.toFixed(2))
-          : order.entryPrice;
-
-      // Refresh live balance & open positions immediately in background
-      void this.refreshLiveAccountState(true);
-
-      return this.pushExecution({
-        ...order,
-        entryPrice: fillPx,
-        tpPrice:
-          typeof filled.takeProfit === 'number' && filled.takeProfit > 100
-            ? Number(filled.takeProfit.toFixed(2))
-            : order.tpPrice,
-        slPrice:
-          typeof filled.stopLoss === 'number' && filled.stopLoss > 100
-            ? Number(filled.stopLoss.toFixed(2))
-            : order.slPrice,
-        symbol: this.symbol,
-        status: 'EXECUTED',
-        orderId: ticket,
-        isPractice: false,
-        message: `Live Exness Order Filled @ $${fillPx.toFixed(2)} · Ticket #${ticket} (${this.server})`,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Exness order error';
-      this.lastError = msg;
-      return this.pushExecution({
-        ...order,
-        symbol: this.symbol,
-        status: 'FAILED',
-        message: msg,
-      });
     }
+
+    const offlineMsg =
+      'Exness MT5 Bridge is offline. Attach AurumExnessBridge.mq5 to MetaTrader 5 (100% Free Forever) to execute live trades.';
+    this.lastError = offlineMsg;
+    return this.pushExecution({
+      ...order,
+      symbol: this.symbol,
+      status: 'FAILED',
+      message: offlineMsg,
+    });
   }
 
   public async emergencyKillSwitch(closePositions: boolean): Promise<{
@@ -1634,6 +1877,23 @@ class ExnessAutoTraderManager {
       };
     }
 
+    if (this.isEaBridgeLive()) {
+      const ack = await this.dispatchEaCommand({ type: 'CLOSE_ALL' }, 12_000);
+      if (ack.ok) {
+        this.liveOpenPositions = [];
+        return {
+          ok: true,
+          closedCount: ack.closedCount,
+          message: `Auto-Trade stopped. ${ack.message}`,
+        };
+      }
+      return {
+        ok: true,
+        closedCount: 0,
+        message: `Auto-Trade stopped. ${ack.message}`,
+      };
+    }
+
     const sidecarBase = getInternalSidecarBase();
     if (sidecarBase && this.hasExnessCreds()) {
       try {
@@ -1658,32 +1918,7 @@ class ExnessAutoTraderManager {
           };
         }
       } catch {
-        // Fall through to Direct Gateway
-      }
-    }
-
-    if (this.hasExnessCreds()) {
-      try {
-        const sessionId = await this.ensureDirectMtApiSession();
-        const openNow = await this.fetchDirectOpenPositions(sessionId);
-        const goldPositions = openNow.filter((p) => isGoldSymbol(p.symbol));
-        let closedCount = 0;
-        for (const pos of goldPositions) {
-          const res = await this.closePositionByTicket(pos.ticket, null);
-          if (res.ok) closedCount++;
-        }
-        await this.refreshLiveAccountState(true);
-        return {
-          ok: true,
-          closedCount,
-          message: `Auto-Trade stopped. Closed ${closedCount} open Exness Gold position(s).`,
-        };
-      } catch {
-        return {
-          ok: true,
-          closedCount: 0,
-          message: 'Auto-Trade stopped. Check your Exness app to confirm open trades are closed.',
-        };
+        // Ignore if unreachable
       }
     }
 

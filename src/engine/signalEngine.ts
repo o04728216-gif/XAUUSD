@@ -1004,12 +1004,15 @@ export function runSingleSignalEngine(
         (p.direction === 'BUY' && c.high >= p.tpPrice) ||
         (p.direction === 'SELL' && c.low <= p.tpPrice);
 
-      if (lockedExit || touchedSL || touchedTP) {
-        // If this trade was already filled live on a real-time touch, honor that permanent fill!
+      const lockedExitAtThisBar = lockedExit != null && c.time >= lockedExit.exitTime;
+
+      if (lockedExitAtThisBar || touchedSL || touchedTP) {
+        // If this trade was already filled live on a real-time touch, honor that permanent fill
+        // strictly on its exact exit candle (never collapsing back to entryBar!).
         // Otherwise conservative OHLC rule: if same historical candle touches both SL & TP, count as LOSS.
-        const isWin = lockedExit ? lockedExit.outcome === 'WIN' : touchedTP && !touchedSL;
-        const exitPrice = lockedExit ? lockedExit.exitPrice : isWin ? p.tpPrice : p.slPrice;
-        const exitTime = lockedExit ? lockedExit.exitTime : c.time;
+        const isWin = lockedExitAtThisBar ? lockedExit.outcome === 'WIN' : touchedTP && !touchedSL;
+        const exitPrice = lockedExitAtThisBar ? lockedExit.exitPrice : isWin ? p.tpPrice : p.slPrice;
+        const exitTime = lockedExitAtThisBar ? lockedExit.exitTime : c.time;
         const outcome: 'WIN' | 'LOSS' = isWin ? 'WIN' : 'LOSS';
 
         const grossPnl =

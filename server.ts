@@ -26,6 +26,7 @@ import type {
   SignalRecord,
 } from './src/types/strategy.ts';
 import { exnessAutoTrader } from './src/server/exnessAutoTrader.ts';
+import { generateMt4BridgeEa, generateMt5BridgeEa } from './src/server/eaGenerator.ts';
 import { loadVault, saveTelegramVault } from './src/server/persistentConfig.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1313,6 +1314,9 @@ async function runServerWorkerTick(): Promise<void> {
                 if (execRes.status === 'EXECUTED') {
                   sigForTelegram = {
                     ...sig,
+                    entryPrice: execRes.entryPrice,
+                    tpPrice: execRes.tpPrice,
+                    slPrice: execRes.slPrice,
                     standardLots: execRes.lots,
                     positionSizeOz: Number((execRes.lots * 100).toFixed(2)),
                   };
@@ -1357,17 +1361,25 @@ async function runServerWorkerTick(): Promise<void> {
     const bucket = Math.floor(now / tfMs);
 
     let candles = immutableStore.get(tf);
+    const latestBarTime = candles && candles.length > 0 ? candles[candles.length - 1].time : 0;
+    const expectedCurrentBucketStart = bucket * tfMs;
+    const missingCurrentBucket = latestBarTime < expectedCurrentBucketStart;
+    const refreshIntervalMs = tf === '1m' ? 12_000 : 25_000;
     const needCandleFetch =
       !candles ||
       candles.length < 60 ||
       bucket !== serverWorker.lastBucket ||
-      now - serverWorker.lastCandleRefreshAt > 45_000;
+      missingCurrentBucket ||
+      now - serverWorker.lastCandleRefreshAt > refreshIntervalMs;
 
     if (needCandleFetch) {
       try {
         const fetched = await fetchDukascopyXauUsd(tf);
         candles = fetched.candles;
-        serverWorker.lastBucket = bucket;
+        const fetchedLatest = candles[candles.length - 1]?.time ?? 0;
+        if (fetchedLatest >= expectedCurrentBucketStart) {
+          serverWorker.lastBucket = bucket;
+        }
         serverWorker.lastCandleRefreshAt = now;
       } catch {
         if (!candles || candles.length < 60) {
@@ -1493,6 +1505,9 @@ async function runServerWorkerTick(): Promise<void> {
             if (execRes.status === 'EXECUTED') {
               sigForTelegram = {
                 ...sig,
+                entryPrice: execRes.entryPrice,
+                tpPrice: execRes.tpPrice,
+                slPrice: execRes.slPrice,
                 standardLots: execRes.lots,
                 positionSizeOz: Number((execRes.lots * 100).toFixed(2)),
               };
@@ -1548,7 +1563,7 @@ function startServerWorkerLoop() {
   void runServerWorkerTick();
   serverWorker.timer = setInterval(() => {
     void runServerWorkerTick();
-  }, 5000);
+  }, 3000);
 }
 
 function stopServerWorkerLoop() {
@@ -1619,7 +1634,22 @@ function getFullAutoTraderResponse() {
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
-  app.use(express.json({ limit: '16kb' }));
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '32kb' }));
+
+  const resolvePublicBaseUrl = (req: express.Request): string => {
+    const rawHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+    const rawProto = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim().toLowerCase();
+    const proto = rawProto === 'http' ? 'http' : 'https';
+    if (/^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost)) {
+      return `${proto}://${rawHost}`;
+    }
+    const envUrl = (process.env.APP_URL ?? '').trim().replace(/\/+$/, '');
+    if (/^https?:\/\/[a-zA-Z0-9.-]+(:\d{1,5})?/.test(envUrl)) {
+      return envUrl;
+    }
+    return `http://localhost:${PORT}`;
+  };
 
   // Coolify / VPS health check endpoint
   app.get('/api/health', (_req, res) => {
@@ -1631,9 +1661,92 @@ async function startServer() {
       telegramEnabled: serverWorker.telegramEnabled,
       autoTraderArmed: exnessAutoTrader.isArmed(),
       exnessConnected: trader.connected,
-      mt5Mode: 'direct_built_in',
+      mt5Mode: trader.bridgeMode,
       timeframe: serverWorker.timeframe,
       lastCheckedAt: serverWorker.lastCheckedAt,
+    });
+  });
+
+  // === 100% FREE FOREVER SELF-HOSTED EXNESS MT5/MT4 EA BRIDGE ===
+  // Connects directly to your own MetaTrader 5 / MetaTrader 4 terminal — zero third-party trials!
+  app.post('/api/ea/heartbeat', (req, res) => {
+    const ipKey = `ea_hb_${String(req.ip || 'ea')}`;
+    if (isRateLimited(ipKey, 150)) {
+      return res.status(429).json({ ok: false, error: 'Too many heartbeat requests.' });
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const providedKey =
+      req.header('x-bridge-key') ??
+      (typeof body.bridgeKey === 'string' ? body.bridgeKey : '');
+    if (!exnessAutoTrader.verifyEaBridgeKey(providedKey)) {
+      return res.status(401).json({ ok: false, error: 'Invalid Bridge Key. Re-download AurumExnessBridge.mq5 from the app.' });
+    }
+    const result = exnessAutoTrader.handleEaHeartbeat(body);
+    return res.json(result);
+  });
+
+  app.post('/api/ea/ack', (req, res) => {
+    const ipKey = `ea_ack_${String(req.ip || 'ea')}`;
+    if (isRateLimited(ipKey, 60)) {
+      return res.status(429).json({ ok: false, error: 'Too many ack requests.' });
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const providedKey =
+      req.header('x-bridge-key') ??
+      (typeof body.bridgeKey === 'string' ? body.bridgeKey : '');
+    if (!exnessAutoTrader.verifyEaBridgeKey(providedKey)) {
+      return res.status(401).json({ ok: false, error: 'Invalid Bridge Key.' });
+    }
+    const result = exnessAutoTrader.handleEaAck(body);
+    return res.json(result);
+  });
+
+  app.get('/api/ea/download', (req, res) => {
+    const ipKey = `ea_dl_${String(req.ip || 'client')}`;
+    if (isRateLimited(ipKey, 30)) {
+      return res.status(429).json({ ok: false, error: 'Too many download requests.' });
+    }
+    const passcode = req.header('x-admin-passcode') ?? undefined;
+    if (!exnessAutoTrader.verifyAdminPasscode(passcode)) {
+      return res.status(401).json({ ok: false, error: 'Invalid Auto-Trader Admin Passcode.' });
+    }
+    const platform = String(req.query.platform ?? 'mt5').toLowerCase() === 'mt4' ? 'mt4' : 'mt5';
+    const baseUrl = resolvePublicBaseUrl(req);
+    const status = exnessAutoTrader.getPublicStatus();
+    const source =
+      platform === 'mt4'
+        ? generateMt4BridgeEa({
+            serverUrl: baseUrl,
+            bridgeKey: exnessAutoTrader.getEaBridgeKey(),
+            defaultSymbol: status.symbol || 'XAUUSDm',
+          })
+        : generateMt5BridgeEa({
+            serverUrl: baseUrl,
+            bridgeKey: exnessAutoTrader.getEaBridgeKey(),
+            defaultSymbol: status.symbol || 'XAUUSDm',
+          });
+
+    const filename = platform === 'mt4' ? 'AurumExnessBridge.mq4' : 'AurumExnessBridge.mq5';
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(source);
+  });
+
+  app.post('/api/ea/rotate-key', (req, res) => {
+    const ipKey = `ea_rot_${String(req.ip || 'client')}`;
+    if (isRateLimited(ipKey, 10)) {
+      return res.status(429).json({ ok: false, error: 'Too many requests.' });
+    }
+    const passcode = req.header('x-admin-passcode') ?? undefined;
+    if (!exnessAutoTrader.verifyAdminPasscode(passcode)) {
+      return res.status(401).json({ ok: false, error: 'Invalid Auto-Trader Admin Passcode.' });
+    }
+    exnessAutoTrader.rotateEaBridgeKey();
+    return res.json({
+      ok: true,
+      message: 'Generated a fresh Bridge Key. Re-download AurumExnessBridge.mq5 to reconnect MT5.',
+      status: getFullAutoTraderResponse(),
     });
   });
 

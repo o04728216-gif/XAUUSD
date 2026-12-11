@@ -18,6 +18,7 @@ export interface PersistedExnessConfig {
   maxDailyTrades: number; // 0 = Unlimited
   practiceStartingBalance: number;
   armed: boolean;
+  eaBridgeKey?: string;
 }
 
 export interface PersistedTelegramConfig {

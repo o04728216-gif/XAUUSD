@@ -426,11 +426,11 @@ export const TradingChart: React.FC<TradingChartProps> = ({
     }
 
     // 4. EXACT PHYSICAL TP (Green) & SL (Red) POSITION BOXES
-    // Boxes strictly align from entryBar to exitBar (or current live candle for OPEN trades) — zero overlap!
+    // Boxes ALWAYS span physically from the exact entry candle (entryBar) to the exact candle that hit TP/SL (exitBar)
+    // and NEVER resize or shrink after a win.
     if (showPositions) {
       for (let idx = 0; idx < visibleSignals.length; idx++) {
         const s = visibleSignals[idx];
-        const nextSig = visibleSignals[idx + 1];
         const isSelected = selectedSignalId === s.id;
         const isOpen = s.outcome === 'OPEN';
 
@@ -439,14 +439,15 @@ export const TradingChart: React.FC<TradingChartProps> = ({
           ? idxToX(candles.length - 1) + barStep * 2
           : idxToX(s.exitBar);
 
-        const maxAllowedRight = nextSig
-          ? Math.min(width - padRight, idxToX(nextSig.entryBar) - 3)
-          : width - padRight;
+        const isSameBarExit = !isOpen && s.exitBar <= s.entryBar;
+        const halfBarW = Math.max(4, candleW * 0.65);
 
-        const xStart = Math.max(padLeft, rawXStart);
-        const desiredEnd = Math.max(rawXStart + Math.max(12, barStep * 1.2), rawXEnd);
-        const xEnd = Math.min(maxAllowedRight, desiredEnd);
-        const boxW = Math.max(8, xEnd - xStart);
+        const xStart = Math.max(padLeft, isSameBarExit ? rawXStart - halfBarW : rawXStart);
+        const xEnd = Math.min(
+          width - padRight,
+          isSameBarExit ? rawXStart + halfBarW : rawXEnd
+        );
+        const boxW = Math.max(6, xEnd - xStart);
 
         const yEntry = priceToY(s.entryPrice);
         const yTp = priceToY(s.tpPrice);

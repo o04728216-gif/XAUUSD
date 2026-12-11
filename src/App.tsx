@@ -791,6 +791,52 @@ export default function App() {
     }
   };
 
+  const handleDownloadEa = async (platform: 'mt5' | 'mt4') => {
+    try {
+      const headers: Record<string, string> = {};
+      if (exnessForm.adminPasscode.trim()) {
+        headers['X-Admin-Passcode'] = exnessForm.adminPasscode.trim();
+      }
+      const resp = await fetch(`/api/ea/download?platform=${platform}`, { headers });
+      if (!resp.ok) {
+        const errData = (await resp.json().catch(() => null)) as { error?: string } | null;
+        return { ok: false, error: errData?.error ?? 'Could not download EA file.' };
+      }
+      const text = await resp.text();
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = platform === 'mt4' ? 'AurumExnessBridge.mq4' : 'AurumExnessBridge.mq5';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error downloading connector.' };
+    }
+  };
+
+  const handleRotateBridgeKey = async () => {
+    try {
+      const resp = await fetch('/api/ea/rotate-key', {
+        method: 'POST',
+        headers: buildExnessHeaders(),
+      });
+      const data = (await resp.json().catch(() => ({ ok: false, error: 'Invalid response' }))) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        status?: AutoTraderStatus;
+      };
+      if (data.status) setAutoTraderStatus(data.status);
+      return { ok: Boolean(resp.ok && data.ok), message: data.message, error: data.error };
+    } catch {
+      return { ok: false, error: 'Network error rotating bridge key.' };
+    }
+  };
+
   const handleClosePracticePosition = async (ticket: string) => {
     try {
       const resp = await fetch('/api/autotrader/close-position', {
@@ -1573,6 +1619,8 @@ export default function App() {
         startingBalance={settings.startingBalance}
         onSwitchMode={handleSwitchExnessMode}
         onConfirmConnection={handleConfirmExnessConnection}
+        onDownloadEa={handleDownloadEa}
+        onRotateBridgeKey={handleRotateBridgeKey}
         onManualPushTrade={handleManualPushTrade}
         onClosePosition={handleClosePracticePosition}
         onResetPractice={handleResetPractice}
